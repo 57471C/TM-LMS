@@ -1,0 +1,27 @@
+export type StaffSession = {
+	staff_id: string;
+	name: string;
+	work_area: string;
+};
+
+const KEY = "tm-lms-staff";
+
+export function loadStaff(): StaffSession | null {
+	const raw = sessionStorage.getItem(KEY);
+	if (!raw) return null;
+	try {
+		const parsed = JSON.parse(raw) as StaffSession;
+		if (!parsed.staff_id || !parsed.name) return null;
+		return parsed;
+	} catch {
+		return null;
+	}
+}
+
+export function saveStaff(staff: StaffSession) {
+	sessionStorage.setItem(KEY, JSON.stringify(staff));
+}
+
+export function clearStaff() {
+	sessionStorage.removeItem(KEY);
+}

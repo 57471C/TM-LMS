@@ -1,0 +1,285 @@
+use std::path::PathBuf;
+use std::sync::{Arc, RwLock};
+
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use base64::Engine;
+use http_body_util::BodyExt;
+use serde_json::{json, Value};
+use tm_lms::db::Db;
+use tm_lms::integrations::Integrations;
+use tm_lms::routes::{app, AppState};
+use tower::ServiceExt;
+
+const HANDLING: &str = "11111111-1111-4111-8111-111111111111";
+const HIDDEN: &str = "33333333-3333-4333-8333-333333333333";
+
+fn png() -> Vec<u8> {
+    const_hex(
+        "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c63000100000500010d0a2db40000000049454e44ae426082",
+    )
+}
+
+fn const_hex(text: &str) -> Vec<u8> {
+    (0..text.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap())
+        .collect()
+}
+
+fn pdf() -> Vec<u8> {
+    b"%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\ntrailer<<>>\n%%EOF\n".to_vec()
+}
+
+async fn state() -> AppState {
+    let url = std::env::var("DATABASE_URL")
+        .unwrap_or_else(|_| "postgresql://tm_lms@127.0.0.1:5433/tm_lms".into());
+    let db = Db::connect(&url).await.unwrap();
+    db.migrate().await.unwrap();
+    db.clear_learner("1003").await.unwrap();
+    AppState {
+        db,
+        video_base: Arc::new(RwLock::new(PathBuf::from("/home/terry/tm-lms-videos"))),
+        integrations: Integrations::disabled(),
+        session_secret: "test-secret".into(),
+    }
+}
+
+async fn call(router: &axum::Router, method: &str, uri: &str, body: Option<Value>, cookie: Option<&str>) -> (StatusCode, String, Value) {
+    let mut builder = Request::builder().method(method).uri(uri);
+    if let Some(cookie) = cookie {
+        builder = builder.header("cookie", cookie);
+    }
+    let request = if let Some(body) = body {
+        builder
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap()
+    } else {
+        builder.body(Body::empty()).unwrap()
+    };
+    let response = router.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let set_cookie = response
+        .headers()
+        .get("set-cookie")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    let value = if bytes.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null)
+    };
+    (status, set_cookie, value)
+}
+
+#[tokio::test]
+async fn staff_modules_gates_and_admin_seek() {
+    let app = app(state().await);
+
+    let (status, _, jane) = call(&app, "POST", "/api/staff/validate", Some(json!({"staff_id": "1001"})), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(jane["name"], "Jane Carter");
+    assert_eq!(jane["work_area"], "Workshop");
+
+    let (status, _, _) = call(&app, "POST", "/api/staff/validate", Some(json!({"staff_id": "9999"})), None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    let (status, _, workshop) = call(&app, "GET", "/api/modules?staff_id=1001", None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let docs: Vec<&str> = workshop["modules"].as_array().unwrap().iter().map(|m| m["doc_id"].as_str().unwrap()).collect();
+    assert!(docs.contains(&"SWP-1001"));
+    assert!(docs.contains(&"SWP-1002"));
+    assert!(!docs.contains(&"SWP-1003"));
+
+    let (status, _, warehouse) = call(&app, "GET", "/api/modules?staff_id=1002", None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let docs: Vec<&str> = warehouse["modules"].as_array().unwrap().iter().map(|m| m["doc_id"].as_str().unwrap()).collect();
+    assert_eq!(docs, vec!["SWP-1002"]);
+
+    let (status, _, filtered) = call(&app, "GET", "/api/modules?staff_id=1001&work_area=Workshop", None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(filtered["modules"].as_array().unwrap().iter().all(|m| m["doc_id"] == "SWP-1001"));
+
+    let (status, _, _) = call(
+        &app,
+        "POST",
+        &format!("/api/modules/{HANDLING}/start"),
+        Some(json!({"staff_id": "1002"})),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let (status, _, play) = call(
+        &app,
+        "POST",
+        &format!("/api/modules/{HANDLING}/start"),
+        Some(json!({"staff_id": "1003"})),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(play["can_seek"], false);
+    assert_eq!(play["video_url"], "/videos/sample.mp4");
+    let first = &play["segments"][0];
+    let second = &play["segments"][1];
+    assert_eq!(first["questions"].as_array().unwrap().len(), 2);
+    assert!(first["questions"][0].get("correct_index").is_none());
+
+    let wrong = json!({
+        "staff_id": "1003",
+        "segment_id": first["id"],
+        "answers": [
+            {"question_id": first["questions"][0]["id"], "choice_index": 1},
+            {"question_id": first["questions"][1]["id"], "choice_index": 2}
+        ]
+    });
+    let (status, _, attempt) = call(&app, "POST", &format!("/api/modules/{HANDLING}/answer"), Some(wrong.clone()), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(attempt["action"], "restart");
+    assert_eq!(attempt["attempt_number"], 1);
+    assert_eq!(attempt["unlocked_segment"], 0);
+    assert!(attempt["segment_result"].is_null());
+
+    let (status, _, attempt) = call(&app, "POST", &format!("/api/modules/{HANDLING}/answer"), Some(wrong), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(attempt["action"], "continue");
+    assert_eq!(attempt["segment_result"], "cross");
+    assert_eq!(attempt["unlocked_segment"], 1);
+
+    let (status, _, _) = call(
+        &app,
+        "POST",
+        &format!("/api/modules/{HANDLING}/answer"),
+        Some(json!({
+            "staff_id": "1003",
+            "segment_id": first["id"],
+            "answers": []
+        })),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    let (status, _, saved) = call(
+        &app,
+        "POST",
+        "/api/progress",
+        Some(json!({"staff_id": "1003", "module_id": HANDLING, "position_seconds": 10.0})),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let pos = saved["position_seconds"].as_f64().unwrap();
+    assert!((pos - 4.6).abs() < 0.001, "{pos}");
+
+    let right = json!({
+        "staff_id": "1003",
+        "segment_id": second["id"],
+        "answers": [{"question_id": second["questions"][0]["id"], "choice_index": 0}]
+    });
+    let (status, _, attempt) = call(&app, "POST", &format!("/api/modules/{HANDLING}/answer"), Some(right), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(attempt["segment_result"], "tick");
+    assert_eq!(attempt["unlocked_segment"], 2);
+
+    let (status, _, review) = call(&app, "GET", &format!("/api/modules/{HANDLING}/review?staff_id=1003"), None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(review["segments"][0]["result"], "cross");
+    assert_eq!(review["segments"][1]["result"], "tick");
+    assert_eq!(review["segments"][1]["questions"][0]["correct_index"], 0);
+
+    let (status, _, denied) = call(
+        &app,
+        "POST",
+        "/api/completions",
+        Some(json!({
+            "staff_id": "1003",
+            "module_id": HANDLING,
+            "confirmed": false,
+            "signature_png_base64": base64::engine::general_purpose::STANDARD.encode(png()),
+            "pdf_base64": base64::engine::general_purpose::STANDARD.encode(pdf())
+        })),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(denied["error"].as_str().unwrap().contains("Confirm"));
+
+    let (status, _, done) = call(
+        &app,
+        "POST",
+        "/api/completions",
+        Some(json!({
+            "staff_id": "1003",
+            "module_id": HANDLING,
+            "confirmed": true,
+            "signature_png_base64": base64::engine::general_purpose::STANDARD.encode(png()),
+            "pdf_base64": base64::engine::general_purpose::STANDARD.encode(pdf())
+        })),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{done}");
+    assert_eq!(done["swp_status"], "skipped");
+    assert_eq!(done["filehold_status"], "skipped");
+    assert!(done["exceptions"].as_array().unwrap().is_empty());
+
+    let (status, _, list) = call(&app, "GET", "/api/modules?staff_id=1003", None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let handling = list["modules"].as_array().unwrap().iter().find(|m| m["doc_id"] == "SWP-1001").unwrap();
+    assert!(handling["last_completed_at"].is_string());
+    assert_eq!(handling["in_progress"], false);
+
+    let (status, _, _) = call(&app, "POST", "/api/admin/login", Some(json!({"username": "nope", "password": "nope"})), None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, cookie, _) = call(&app, "POST", "/api/admin/login", Some(json!({"username": "admin", "password": "admin"})), None).await;
+    assert_eq!(status, StatusCode::OK);
+    let cookie = cookie.split(';').next().unwrap().to_string();
+
+    let (status, _, play) = call(
+        &app,
+        "POST",
+        &format!("/api/modules/{HANDLING}/start"),
+        Some(json!({"staff_id": "1003", "refresher": true})),
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(play["can_seek"], true);
+    assert_eq!(play["unlocked_segment"], 0);
+
+    let (status, _, saved) = call(
+        &app,
+        "POST",
+        "/api/progress",
+        Some(json!({"staff_id": "1003", "module_id": HANDLING, "position_seconds": 10.0})),
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(saved["position_seconds"], 10.0);
+
+    let (status, _, _) = call(
+        &app,
+        "POST",
+        &format!("/api/modules/{HIDDEN}/start"),
+        Some(json!({"staff_id": "1003"})),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _, hidden) = call(
+        &app,
+        "POST",
+        &format!("/api/modules/{HIDDEN}/start"),
+        Some(json!({"staff_id": "1003"})),
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(hidden["can_seek"], true);
+}

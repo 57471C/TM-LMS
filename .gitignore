@@ -33,3 +33,6 @@ videos/
 
 # Local caches
 .cache/
+
+# Dev Postgres cluster (user-owned, not the system service)
+.pgdata/

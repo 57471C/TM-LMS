@@ -1,0 +1,746 @@
+use std::path::PathBuf;
+use std::str::FromStr;
+
+use anyhow::Context;
+use deadpool_postgres::{Manager, ManagerConfig, Pool, RecyclingMethod};
+use serde_json::Value;
+use tokio_postgres::Row;
+use uuid::Uuid;
+
+use crate::models::*;
+
+const MIGRATE_LOCK: i64 = 8_675_309;
+
+#[derive(Clone)]
+pub struct Db {
+    pool: Pool,
+}
+
+impl Db {
+    pub async fn connect(database_url: &str) -> anyhow::Result<Self> {
+        let pg_config = tokio_postgres::Config::from_str(database_url).context("parse DATABASE_URL")?;
+        let manager = Manager::from_config(
+            pg_config,
+            tokio_postgres::NoTls,
+            ManagerConfig {
+                recycling_method: RecyclingMethod::Fast,
+            },
+        );
+        let pool = Pool::builder(manager).max_size(16).build()?;
+        Ok(Self { pool })
+    }
+
+    pub async fn migrate(&self) -> anyhow::Result<()> {
+        let mut client = self.pool.get().await?;
+        client
+            .execute("SELECT pg_advisory_lock($1)", &[&MIGRATE_LOCK])
+            .await?;
+        let result = apply_migrations(&mut client).await;
+        let _ = client
+            .execute("SELECT pg_advisory_unlock($1)", &[&MIGRATE_LOCK])
+            .await;
+        result
+    }
+
+    pub async fn get_employee(&self, staff_id: &str) -> anyhow::Result<Option<Employee>> {
+        let client = self.pool.get().await?;
+        let row = client
+            .query_opt(
+                "SELECT staff_id, name, work_area FROM employees WHERE staff_id = $1",
+                &[&staff_id],
+            )
+            .await?;
+        Ok(row.map(|row| Employee {
+            staff_id: row.get("staff_id"),
+            name: row.get("name"),
+            work_area: row.get("work_area"),
+        }))
+    }
+
+    pub async fn upsert_employee(&self, staff_id: &str, name: &str, work_area: &str) -> anyhow::Result<()> {
+        let client = self.pool.get().await?;
+        client
+            .execute(
+                "INSERT INTO employees (staff_id, name, work_area, cached_at)
+                 VALUES ($1, $2, $3, now())
+                 ON CONFLICT (staff_id) DO UPDATE
+                 SET name = EXCLUDED.name, work_area = EXCLUDED.work_area, cached_at = now()",
+                &[&staff_id, &name, &work_area],
+            )
+            .await?;
+        Ok(())
+    }
+
+    pub async fn completions_for_staff(&self, staff_id: &str) -> anyhow::Result<Vec<CompletionSummary>> {
+        let client = self.pool.get().await?;
+        let rows = client
+            .query(
+                "SELECT c.doc_id, m.title, c.completed_at
+                 FROM completions c
+                 JOIN modules m ON m.id = c.module_id
+                 WHERE c.staff_id = $1
+                 ORDER BY c.completed_at DESC",
+                &[&staff_id],
+            )
+            .await?;
+        Ok(rows
+            .into_iter()
+            .map(|row| CompletionSummary {
+                doc_id: row.get("doc_id"),
+                title: row.get("title"),
+                completed_at: row.get("completed_at"),
+            })
+            .collect())
+    }
+
+    pub async fn list_modules(
+        &self,
+        staff_id: &str,
+        employee_work_area: &str,
+        work_area_filter: Option<&str>,
+    ) -> anyhow::Result<Vec<ModuleListItem>> {
+        let client = self.pool.get().await?;
+        let filter = work_area_filter.map(|value| value.to_string());
+        let rows = client
+            .query(
+                "SELECT m.id, m.doc_id, m.title, m.work_area,
+                        (SELECT MAX(c.completed_at) FROM completions c
+                         WHERE c.staff_id = $1 AND c.module_id = m.id) AS last_completed_at,
+                        COALESCE(p.position_seconds, 0) AS position_seconds,
+                        COALESCE(p.segment_results, '{}'::jsonb) AS segment_results,
+                        (p.staff_id IS NOT NULL) AS has_progress,
+                        (SELECT COUNT(*)::int FROM segments s WHERE s.module_id = m.id) AS segment_count
+                 FROM modules m
+                 LEFT JOIN progress p ON p.module_id = m.id AND p.staff_id = $1
+                 WHERE m.visible
+                   AND (m.work_area IS NULL OR m.work_area = $2)
+                   AND ($3::text IS NULL OR m.work_area = $3)
+                 ORDER BY m.title",
+                &[&staff_id, &employee_work_area, &filter],
+            )
+            .await?;
+        Ok(rows.into_iter().map(module_list_item).collect())
+    }
+
+    pub async fn work_areas_for(&self, employee_work_area: &str) -> anyhow::Result<Vec<String>> {
+        let client = self.pool.get().await?;
+        let rows = client
+            .query(
+                "SELECT DISTINCT work_area
+                 FROM modules
+                 WHERE visible AND work_area IS NOT NULL AND work_area = $1
+                 ORDER BY work_area",
+                &[&employee_work_area],
+            )
+            .await?;
+        Ok(rows.into_iter().map(|row| row.get("work_area")).collect())
+    }
+
+    pub async fn module_detail(&self, id: Uuid) -> anyhow::Result<Option<(Module, Vec<SegmentFull>)>> {
+        let client = self.pool.get().await?;
+        let Some(row) = client
+            .query_opt(
+                "SELECT id, doc_id, title, work_area, visible, video_filename FROM modules WHERE id = $1",
+                &[&id],
+            )
+            .await?
+        else {
+            return Ok(None);
+        };
+        let module = module_from(&row);
+        let segment_rows = client
+            .query(
+                "SELECT id, position, title, start_seconds, gate_seconds
+                 FROM segments WHERE module_id = $1 ORDER BY position",
+                &[&id],
+            )
+            .await?;
+        let segment_ids: Vec<Uuid> = segment_rows.iter().map(|row| row.get("id")).collect();
+        let question_rows = if segment_ids.is_empty() {
+            Vec::new()
+        } else {
+            client
+                .query(
+                    "SELECT id, segment_id, position, prompt, choices, correct_index
+                     FROM questions WHERE segment_id = ANY($1)
+                     ORDER BY position",
+                    &[&segment_ids],
+                )
+                .await?
+        };
+        let mut segments: Vec<SegmentFull> = segment_rows
+            .iter()
+            .map(|row| SegmentFull {
+                id: row.get("id"),
+                position: row.get("position"),
+                title: row.get("title"),
+                start_seconds: row.get("start_seconds"),
+                gate_seconds: row.get("gate_seconds"),
+                questions: Vec::new(),
+            })
+            .collect();
+        for row in question_rows {
+            let segment_id: Uuid = row.get("segment_id");
+            let choices = string_list(row.get("choices"));
+            if let Some(segment) = segments.iter_mut().find(|segment| segment.id == segment_id) {
+                segment.questions.push(QuestionFull {
+                    id: row.get("id"),
+                    position: row.get("position"),
+                    prompt: row.get("prompt"),
+                    choices,
+                    correct_index: row.get("correct_index"),
+                });
+            }
+        }
+        Ok(Some((module, segments)))
+    }
+
+    pub async fn get_progress(&self, staff_id: &str, module_id: Uuid) -> anyhow::Result<Option<Progress>> {
+        let client = self.pool.get().await?;
+        let row = client
+            .query_opt(
+                "SELECT staff_id, module_id, cycle, unlocked_segment, position_seconds, segment_results
+                 FROM progress WHERE staff_id = $1 AND module_id = $2",
+                &[&staff_id, &module_id],
+            )
+            .await?;
+        Ok(row.as_ref().map(progress_from))
+    }
+
+    pub async fn ensure_progress(&self, staff_id: &str, module_id: Uuid) -> anyhow::Result<Progress> {
+        let client = self.pool.get().await?;
+        client
+            .execute(
+                "INSERT INTO progress (staff_id, module_id) VALUES ($1, $2)
+                 ON CONFLICT (staff_id, module_id) DO NOTHING",
+                &[&staff_id, &module_id],
+            )
+            .await?;
+        let row = client
+            .query_one(
+                "SELECT staff_id, module_id, cycle, unlocked_segment, position_seconds, segment_results
+                 FROM progress WHERE staff_id = $1 AND module_id = $2",
+                &[&staff_id, &module_id],
+            )
+            .await?;
+        Ok(progress_from(&row))
+    }
+
+    pub async fn restart_cycle(&self, staff_id: &str, module_id: Uuid) -> anyhow::Result<Progress> {
+        let client = self.pool.get().await?;
+        client
+            .execute(
+                "INSERT INTO progress (staff_id, module_id) VALUES ($1, $2)
+                 ON CONFLICT (staff_id, module_id) DO NOTHING",
+                &[&staff_id, &module_id],
+            )
+            .await?;
+        let row = client
+            .query_one(
+                "UPDATE progress
+                 SET cycle = cycle + 1,
+                     unlocked_segment = 0,
+                     position_seconds = 0,
+                     segment_results = '{}'::jsonb,
+                     updated_at = now()
+                 WHERE staff_id = $1 AND module_id = $2
+                 RETURNING staff_id, module_id, cycle, unlocked_segment, position_seconds, segment_results",
+                &[&staff_id, &module_id],
+            )
+            .await?;
+        Ok(progress_from(&row))
+    }
+
+    pub async fn save_position(&self, staff_id: &str, module_id: Uuid, position_seconds: f64) -> anyhow::Result<()> {
+        let client = self.pool.get().await?;
+        client
+            .execute(
+                "UPDATE progress SET position_seconds = $3, updated_at = now()
+                 WHERE staff_id = $1 AND module_id = $2",
+                &[&staff_id, &module_id, &position_seconds],
+            )
+            .await?;
+        Ok(())
+    }
+
+    pub async fn mark_segment(
+        &self,
+        staff_id: &str,
+        module_id: Uuid,
+        position: i32,
+        result: &str,
+        unlocked_segment: i32,
+    ) -> anyhow::Result<()> {
+        let client = self.pool.get().await?;
+        let key = position.to_string();
+        client
+            .execute(
+                "UPDATE progress
+                 SET segment_results = segment_results || jsonb_build_object($3::text, $4::text),
+                     unlocked_segment = $5,
+                     updated_at = now()
+                 WHERE staff_id = $1 AND module_id = $2",
+                &[&staff_id, &module_id, &key, &result, &unlocked_segment],
+            )
+            .await?;
+        Ok(())
+    }
+
+    pub async fn attempt_count(&self, staff_id: &str, segment_id: Uuid, cycle: i32) -> anyhow::Result<i32> {
+        let client = self.pool.get().await?;
+        let row = client
+            .query_one(
+                "SELECT COUNT(*)::int AS n FROM quiz_attempts
+                 WHERE staff_id = $1 AND segment_id = $2 AND cycle = $3",
+                &[&staff_id, &segment_id, &cycle],
+            )
+            .await?;
+        Ok(row.get("n"))
+    }
+
+    pub async fn insert_attempt(
+        &self,
+        staff_id: &str,
+        segment_id: Uuid,
+        cycle: i32,
+        attempt_number: i32,
+        passed: bool,
+        answers: &Value,
+    ) -> anyhow::Result<()> {
+        let client = self.pool.get().await?;
+        let id = Uuid::new_v4();
+        client
+            .execute(
+                "INSERT INTO quiz_attempts
+                    (id, staff_id, segment_id, cycle, attempt_number, passed, answers)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7)",
+                &[&id, &staff_id, &segment_id, &cycle, &attempt_number, &passed, answers],
+            )
+            .await?;
+        Ok(())
+    }
+
+    pub async fn latest_attempts(
+        &self,
+        staff_id: &str,
+        cycle: i32,
+        segment_ids: &[Uuid],
+    ) -> anyhow::Result<Vec<AttemptRecord>> {
+        if segment_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let client = self.pool.get().await?;
+        let rows = client
+            .query(
+                "SELECT DISTINCT ON (segment_id) segment_id, passed, answers, attempt_number
+                 FROM quiz_attempts
+                 WHERE staff_id = $1 AND cycle = $2 AND segment_id = ANY($3)
+                 ORDER BY segment_id, attempt_number DESC",
+                &[&staff_id, &cycle, &segment_ids],
+            )
+            .await?;
+        Ok(rows
+            .into_iter()
+            .map(|row| AttemptRecord {
+                segment_id: row.get("segment_id"),
+                passed: row.get("passed"),
+                answers: row.get("answers"),
+                attempt_number: row.get("attempt_number"),
+            })
+            .collect())
+    }
+
+    pub async fn has_completion(&self, staff_id: &str, module_id: Uuid) -> anyhow::Result<bool> {
+        let client = self.pool.get().await?;
+        let row = client
+            .query_one(
+                "SELECT EXISTS(SELECT 1 FROM completions WHERE staff_id = $1 AND module_id = $2) AS yes",
+                &[&staff_id, &module_id],
+            )
+            .await?;
+        Ok(row.get("yes"))
+    }
+
+    pub async fn insert_completion(&self, draft: &NewCompletion) -> anyhow::Result<CompletionRecord> {
+        let client = self.pool.get().await?;
+        let id = Uuid::new_v4();
+        let row = client
+            .query_one(
+                "INSERT INTO completions
+                    (id, staff_id, module_id, doc_id, segment_results, signature_png, pdf)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7)
+                 RETURNING id, staff_id, module_id, doc_id, completed_at, segment_results,
+                           signature_png, pdf, swp_status, filehold_status, filehold_id",
+                &[
+                    &id,
+                    &draft.staff_id,
+                    &draft.module_id,
+                    &draft.doc_id,
+                    &draft.segment_results,
+                    &draft.signature_png,
+                    &draft.pdf,
+                ],
+            )
+            .await?;
+        Ok(completion_from(&row))
+    }
+
+    pub async fn update_completion_status(
+        &self,
+        id: Uuid,
+        swp_status: &str,
+        filehold_status: &str,
+        filehold_id: Option<&str>,
+    ) -> anyhow::Result<()> {
+        let client = self.pool.get().await?;
+        let filehold_id = filehold_id.map(|value| value.to_string());
+        client
+            .execute(
+                "UPDATE completions
+                 SET swp_status = $2, filehold_status = $3, filehold_id = $4
+                 WHERE id = $1",
+                &[&id, &swp_status, &filehold_status, &filehold_id],
+            )
+            .await?;
+        Ok(())
+    }
+
+    pub async fn set_swp_status(&self, id: Uuid, status: &str) -> anyhow::Result<()> {
+        let client = self.pool.get().await?;
+        client
+            .execute("UPDATE completions SET swp_status = $2 WHERE id = $1", &[&id, &status])
+            .await?;
+        Ok(())
+    }
+
+    pub async fn set_filehold_status(&self, id: Uuid, status: &str, filehold_id: Option<&str>) -> anyhow::Result<()> {
+        let client = self.pool.get().await?;
+        let filehold_id = filehold_id.map(|value| value.to_string());
+        client
+            .execute(
+                "UPDATE completions SET filehold_status = $2, filehold_id = COALESCE($3, filehold_id) WHERE id = $1",
+                &[&id, &status, &filehold_id],
+            )
+            .await?;
+        Ok(())
+    }
+
+    pub async fn get_completion(&self, id: Uuid) -> anyhow::Result<Option<CompletionRecord>> {
+        let client = self.pool.get().await?;
+        let row = client
+            .query_opt(
+                "SELECT id, staff_id, module_id, doc_id, completed_at, segment_results,
+                        signature_png, pdf, swp_status, filehold_status, filehold_id
+                 FROM completions WHERE id = $1",
+                &[&id],
+            )
+            .await?;
+        Ok(row.as_ref().map(completion_from))
+    }
+
+    pub async fn get_setting(&self, key: &str) -> anyhow::Result<Option<String>> {
+        let client = self.pool.get().await?;
+        let row = client
+            .query_opt("SELECT value FROM settings WHERE key = $1", &[&key])
+            .await?;
+        Ok(row.map(|row| row.get("value")))
+    }
+
+    pub async fn set_setting(&self, key: &str, value: &str) -> anyhow::Result<()> {
+        let client = self.pool.get().await?;
+        client
+            .execute(
+                "INSERT INTO settings (key, value) VALUES ($1, $2)
+                 ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
+                &[&key, &value],
+            )
+            .await?;
+        Ok(())
+    }
+
+    pub async fn admin_list_modules(&self) -> anyhow::Result<Vec<Module>> {
+        let client = self.pool.get().await?;
+        let rows = client
+            .query(
+                "SELECT id, doc_id, title, work_area, visible, video_filename
+                 FROM modules ORDER BY title",
+                &[],
+            )
+            .await?;
+        Ok(rows.iter().map(module_from).collect())
+    }
+
+    pub async fn upsert_module(&self, draft: &ModuleDraft) -> anyhow::Result<Uuid> {
+        let mut client = self.pool.get().await?;
+        let tx = client.transaction().await?;
+        let id = draft.id.unwrap_or_else(Uuid::new_v4);
+        tx.execute(
+            "INSERT INTO modules (id, doc_id, title, work_area, visible, video_filename)
+             VALUES ($1, $2, $3, $4, $5, $6)
+             ON CONFLICT (id) DO UPDATE SET
+                doc_id = EXCLUDED.doc_id,
+                title = EXCLUDED.title,
+                work_area = EXCLUDED.work_area,
+                visible = EXCLUDED.visible,
+                video_filename = EXCLUDED.video_filename",
+            &[
+                &id,
+                &draft.doc_id,
+                &draft.title,
+                &draft.work_area,
+                &draft.visible,
+                &draft.video_filename,
+            ],
+        )
+        .await?;
+        tx.execute("DELETE FROM segments WHERE module_id = $1", &[&id]).await?;
+        for (position, segment) in draft.segments.iter().enumerate() {
+            let segment_id = Uuid::new_v4();
+            let position = i32::try_from(position).unwrap_or(i32::MAX);
+            tx.execute(
+                "INSERT INTO segments (id, module_id, position, title, start_seconds, gate_seconds)
+                 VALUES ($1, $2, $3, $4, $5, $6)",
+                &[
+                    &segment_id,
+                    &id,
+                    &position,
+                    &segment.title,
+                    &segment.start_seconds,
+                    &segment.gate_seconds,
+                ],
+            )
+            .await?;
+            for (qpos, question) in segment.questions.iter().enumerate() {
+                let qid = Uuid::new_v4();
+                let qpos = i32::try_from(qpos).unwrap_or(i32::MAX);
+                let choices = Value::Array(question.choices.iter().cloned().map(Value::String).collect());
+                tx.execute(
+                    "INSERT INTO questions (id, segment_id, position, prompt, choices, correct_index)
+                     VALUES ($1, $2, $3, $4, $5, $6)",
+                    &[
+                        &qid,
+                        &segment_id,
+                        &qpos,
+                        &question.prompt,
+                        &choices,
+                        &question.correct_index,
+                    ],
+                )
+                .await?;
+            }
+        }
+        tx.commit().await?;
+        Ok(id)
+    }
+
+    pub async fn set_visible(&self, id: Uuid, visible: bool) -> anyhow::Result<bool> {
+        let client = self.pool.get().await?;
+        let n = client
+            .execute("UPDATE modules SET visible = $2 WHERE id = $1", &[&id, &visible])
+            .await?;
+        Ok(n > 0)
+    }
+
+    pub async fn insert_exception(&self, row: &NewException) -> anyhow::Result<Uuid> {
+        let client = self.pool.get().await?;
+        let id = Uuid::new_v4();
+        client
+            .execute(
+                "INSERT INTO exceptions (id, staff_id, module_id, completion_id, kind, message, detail)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7)",
+                &[
+                    &id,
+                    &row.staff_id,
+                    &row.module_id,
+                    &row.completion_id,
+                    &row.kind,
+                    &row.message,
+                    &row.detail,
+                ],
+            )
+            .await?;
+        Ok(id)
+    }
+
+    pub async fn list_exceptions(&self) -> anyhow::Result<Vec<ExceptionRow>> {
+        let client = self.pool.get().await?;
+        let rows = client
+            .query(
+                "SELECT id, staff_id, module_id, completion_id, kind, message, detail, created_at, resolved_at
+                 FROM exceptions
+                 ORDER BY created_at DESC
+                 LIMIT 200",
+                &[],
+            )
+            .await?;
+        Ok(rows.iter().map(exception_from).collect())
+    }
+
+    pub async fn get_exception(&self, id: Uuid) -> anyhow::Result<Option<ExceptionRow>> {
+        let client = self.pool.get().await?;
+        let row = client
+            .query_opt(
+                "SELECT id, staff_id, module_id, completion_id, kind, message, detail, created_at, resolved_at
+                 FROM exceptions WHERE id = $1",
+                &[&id],
+            )
+            .await?;
+        Ok(row.as_ref().map(exception_from))
+    }
+
+    pub async fn resolve_exception(&self, id: Uuid) -> anyhow::Result<()> {
+        let client = self.pool.get().await?;
+        client
+            .execute(
+                "UPDATE exceptions SET resolved_at = now() WHERE id = $1",
+                &[&id],
+            )
+            .await?;
+        Ok(())
+    }
+
+    pub async fn touch_exception(&self, id: Uuid, message: &str) -> anyhow::Result<()> {
+        let client = self.pool.get().await?;
+        client
+            .execute("UPDATE exceptions SET message = $2 WHERE id = $1", &[&id, &message])
+            .await?;
+        Ok(())
+    }
+
+    pub async fn clear_learner(&self, staff_id: &str) -> anyhow::Result<()> {
+        let client = self.pool.get().await?;
+        client
+            .execute("DELETE FROM exceptions WHERE staff_id = $1", &[&staff_id])
+            .await?;
+        client
+            .execute("DELETE FROM quiz_attempts WHERE staff_id = $1", &[&staff_id])
+            .await?;
+        client
+            .execute("DELETE FROM completions WHERE staff_id = $1", &[&staff_id])
+            .await?;
+        client
+            .execute("DELETE FROM progress WHERE staff_id = $1", &[&staff_id])
+            .await?;
+        Ok(())
+    }
+}
+
+async fn apply_migrations(client: &mut deadpool_postgres::Client) -> anyhow::Result<()> {
+    client
+        .batch_execute(
+            "CREATE TABLE IF NOT EXISTS schema_migrations (
+                name TEXT PRIMARY KEY,
+                applied_at TIMESTAMPTZ NOT NULL DEFAULT now()
+            )",
+        )
+        .await?;
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("migrations");
+    let mut paths: Vec<_> = std::fs::read_dir(&dir)
+        .with_context(|| format!("read {}", dir.display()))?
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().and_then(|ext| ext.to_str()) == Some("sql"))
+        .collect();
+    paths.sort();
+    for path in paths {
+        let name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .context("migration file name")?
+            .to_string();
+        let existing = client
+            .query_opt("SELECT 1 FROM schema_migrations WHERE name = $1", &[&name])
+            .await?;
+        if existing.is_some() {
+            continue;
+        }
+        let sql = std::fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))?;
+        let tx = client.transaction().await?;
+        tx.batch_execute(&sql).await.with_context(|| format!("apply {name}"))?;
+        tx.execute("INSERT INTO schema_migrations (name) VALUES ($1)", &[&name])
+            .await?;
+        tx.commit().await?;
+        tracing::info!("applied {name}");
+    }
+    Ok(())
+}
+
+fn module_list_item(row: Row) -> ModuleListItem {
+    let segment_results: Value = row.get("segment_results");
+    let segment_count: i32 = row.get("segment_count");
+    let has_progress: bool = row.get("has_progress");
+    let resolved = segment_results.as_object().map(|map| map.len()).unwrap_or(0) as i32;
+    ModuleListItem {
+        id: row.get("id"),
+        doc_id: row.get("doc_id"),
+        title: row.get("title"),
+        work_area: row.get("work_area"),
+        last_completed_at: row.get("last_completed_at"),
+        in_progress: has_progress && segment_count > 0 && resolved < segment_count,
+        position_seconds: row.get("position_seconds"),
+    }
+}
+
+fn module_from(row: &Row) -> Module {
+    Module {
+        id: row.get("id"),
+        doc_id: row.get("doc_id"),
+        title: row.get("title"),
+        work_area: row.get("work_area"),
+        visible: row.get("visible"),
+        video_filename: row.get("video_filename"),
+    }
+}
+
+fn progress_from(row: &Row) -> Progress {
+    Progress {
+        staff_id: row.get("staff_id"),
+        module_id: row.get("module_id"),
+        cycle: row.get("cycle"),
+        unlocked_segment: row.get("unlocked_segment"),
+        position_seconds: row.get("position_seconds"),
+        segment_results: row.get("segment_results"),
+    }
+}
+
+fn completion_from(row: &Row) -> CompletionRecord {
+    CompletionRecord {
+        id: row.get("id"),
+        staff_id: row.get("staff_id"),
+        module_id: row.get("module_id"),
+        doc_id: row.get("doc_id"),
+        completed_at: row.get("completed_at"),
+        segment_results: row.get("segment_results"),
+        signature_png: row.get("signature_png"),
+        pdf: row.get("pdf"),
+        swp_status: row.get("swp_status"),
+        filehold_status: row.get("filehold_status"),
+        filehold_id: row.get("filehold_id"),
+    }
+}
+
+fn exception_from(row: &Row) -> ExceptionRow {
+    ExceptionRow {
+        id: row.get("id"),
+        staff_id: row.get("staff_id"),
+        module_id: row.get("module_id"),
+        completion_id: row.get("completion_id"),
+        kind: row.get("kind"),
+        message: row.get("message"),
+        detail: row.get("detail"),
+        created_at: row.get("created_at"),
+        resolved_at: row.get("resolved_at"),
+    }
+}
+
+fn string_list(value: Value) -> Vec<String> {
+    value
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| item.as_str().map(|text| text.to_string()))
+                .collect()
+        })
+        .unwrap_or_default()
+}

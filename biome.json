@@ -7,7 +7,18 @@
 	},
 	"files": {
 		"ignoreUnknown": false,
-		"includes": ["**", "!**/*.svelte", "!**/*.css", "!static", "!build", "!.svelte-kit"]
+		"includes": [
+			"**",
+			"!**/*.svelte",
+			"!**/*.css",
+			"!static",
+			"!build",
+			"!.svelte-kit",
+			"!server",
+			"!Caddyfile",
+			"!**/*.pdf",
+			"!**/*.sql"
+		]
 	},
 	"formatter": {
 		"enabled": true,

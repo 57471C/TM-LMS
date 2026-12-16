@@ -1,0 +1,150 @@
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use uuid::Uuid;
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Employee {
+    pub staff_id: String,
+    pub name: String,
+    pub work_area: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct CompletionSummary {
+    pub doc_id: String,
+    pub title: String,
+    pub completed_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ModuleListItem {
+    pub id: Uuid,
+    pub doc_id: String,
+    pub title: String,
+    pub work_area: Option<String>,
+    pub last_completed_at: Option<DateTime<Utc>>,
+    pub in_progress: bool,
+    pub position_seconds: f64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Module {
+    pub id: Uuid,
+    pub doc_id: String,
+    pub title: String,
+    pub work_area: Option<String>,
+    pub visible: bool,
+    pub video_filename: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct QuestionFull {
+    pub id: Uuid,
+    pub position: i32,
+    pub prompt: String,
+    pub choices: Vec<String>,
+    pub correct_index: i32,
+}
+
+#[derive(Debug, Clone)]
+pub struct SegmentFull {
+    pub id: Uuid,
+    pub position: i32,
+    pub title: String,
+    pub start_seconds: f64,
+    pub gate_seconds: f64,
+    pub questions: Vec<QuestionFull>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Progress {
+    pub staff_id: String,
+    pub module_id: Uuid,
+    pub cycle: i32,
+    pub unlocked_segment: i32,
+    pub position_seconds: f64,
+    pub segment_results: Value,
+}
+
+#[derive(Debug, Clone)]
+pub struct AttemptRecord {
+    pub segment_id: Uuid,
+    pub passed: bool,
+    pub answers: Value,
+    pub attempt_number: i32,
+}
+
+#[derive(Debug, Clone)]
+pub struct CompletionRecord {
+    pub id: Uuid,
+    pub staff_id: String,
+    pub module_id: Uuid,
+    pub doc_id: String,
+    pub completed_at: DateTime<Utc>,
+    pub segment_results: Value,
+    pub signature_png: Vec<u8>,
+    pub pdf: Vec<u8>,
+    pub swp_status: String,
+    pub filehold_status: String,
+    pub filehold_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExceptionRow {
+    pub id: Uuid,
+    pub staff_id: Option<String>,
+    pub module_id: Option<Uuid>,
+    pub completion_id: Option<Uuid>,
+    pub kind: String,
+    pub message: String,
+    pub detail: Value,
+    pub created_at: DateTime<Utc>,
+    pub resolved_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone)]
+pub struct NewQuestion {
+    pub prompt: String,
+    pub choices: Vec<String>,
+    pub correct_index: i32,
+}
+
+#[derive(Debug, Clone)]
+pub struct NewSegment {
+    pub title: String,
+    pub start_seconds: f64,
+    pub gate_seconds: f64,
+    pub questions: Vec<NewQuestion>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ModuleDraft {
+    pub id: Option<Uuid>,
+    pub doc_id: String,
+    pub title: String,
+    pub work_area: Option<String>,
+    pub visible: bool,
+    pub video_filename: String,
+    pub segments: Vec<NewSegment>,
+}
+
+#[derive(Debug, Clone)]
+pub struct NewCompletion {
+    pub staff_id: String,
+    pub module_id: Uuid,
+    pub doc_id: String,
+    pub segment_results: Value,
+    pub signature_png: Vec<u8>,
+    pub pdf: Vec<u8>,
+}
+
+#[derive(Debug, Clone)]
+pub struct NewException {
+    pub staff_id: Option<String>,
+    pub module_id: Option<Uuid>,
+    pub completion_id: Option<Uuid>,
+    pub kind: String,
+    pub message: String,
+    pub detail: Value,
+}

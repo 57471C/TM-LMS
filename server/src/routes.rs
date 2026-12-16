@@ -1,0 +1,1349 @@
+use std::path::PathBuf;
+use std::sync::{Arc, RwLock};
+
+use axum::extract::{DefaultBodyLimit, Path, Query, State};
+use axum::http::{header, HeaderMap, Method, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use base64::Engine;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use tower_http::trace::TraceLayer;
+use uuid::Uuid;
+
+use crate::auth::{self, admin_credentials_ok};
+use crate::db::Db;
+use crate::integrations::{
+    check_api_key, check_base_url, check_endpoint, IntegrationError, Integrations, StaffApi,
+    DEFAULT_STAFF_API_BASE, DEFAULT_STAFF_ENDPOINT,
+};
+use crate::models::*;
+use crate::video;
+
+const ATTEMPTS_ALLOWED: i32 = 2;
+
+#[derive(Clone)]
+pub struct AppState {
+    pub db: Db,
+    pub video_base: Arc<RwLock<PathBuf>>,
+    pub integrations: Integrations,
+    pub session_secret: String,
+}
+
+pub fn app(state: AppState) -> Router {
+    Router::new()
+        .route("/api/health", get(health))
+        .route("/api/staff/validate", post(validate_staff))
+        .route("/api/modules", get(list_modules))
+        .route("/api/modules/{id}/start", post(start_module))
+        .route("/api/modules/{id}/answer", post(answer_gate))
+        .route("/api/modules/{id}/review", get(review_module))
+        .route("/api/progress", post(save_progress))
+        .route("/api/completions", post(complete_module))
+        .route("/api/admin/login", post(admin_login))
+        .route("/api/admin/logout", post(admin_logout))
+        .route("/api/admin/me", get(admin_me))
+        .route("/api/admin/exceptions", get(list_exceptions))
+        .route("/api/admin/exceptions/{id}/retry", post(retry_exception))
+        .route("/api/admin/modules", get(admin_modules).post(save_module))
+        .route("/api/admin/modules/{id}", get(admin_module))
+        .route("/api/admin/modules/{id}/visible", post(set_module_visible))
+        .route("/api/admin/settings", get(get_settings).put(put_settings))
+        .route("/videos/{file}", get(stream_video).head(stream_video))
+        .layer(DefaultBodyLimit::max(16 * 1024 * 1024))
+        .layer(TraceLayer::new_for_http())
+        .with_state(state)
+}
+
+struct ApiError {
+    status: StatusCode,
+    message: String,
+}
+
+impl ApiError {
+    fn new(status: StatusCode, message: impl Into<String>) -> Self {
+        Self {
+            status,
+            message: message.into(),
+        }
+    }
+
+    fn bad(message: impl Into<String>) -> Self {
+        Self::new(StatusCode::BAD_REQUEST, message)
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        (self.status, Json(json!({ "error": self.message }))).into_response()
+    }
+}
+
+impl From<anyhow::Error> for ApiError {
+    fn from(err: anyhow::Error) -> Self {
+        tracing::error!("{err:#}");
+        Self::new(StatusCode::INTERNAL_SERVER_ERROR, "Something went wrong")
+    }
+}
+
+fn is_unique(err: &anyhow::Error) -> bool {
+    err.chain().any(|cause| {
+        cause
+            .downcast_ref::<tokio_postgres::Error>()
+            .and_then(|db| db.code().map(|code| code.code() == "23505"))
+            .unwrap_or(false)
+    })
+}
+
+async fn health() -> Json<Value> {
+    Json(json!({ "ok": true }))
+}
+
+#[derive(Deserialize)]
+struct StaffBody {
+    staff_id: String,
+}
+
+#[derive(Serialize)]
+struct ValidateResponse {
+    staff_id: String,
+    name: String,
+    work_area: String,
+    completions: Vec<CompletionSummary>,
+}
+
+fn clean_staff_id(raw: &str) -> Result<String, ApiError> {
+    let id = raw.trim();
+    if id.is_empty() || id.len() > 64 {
+        return Err(ApiError::bad("Enter a StaffID"));
+    }
+    if !id
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return Err(ApiError::bad("StaffID has invalid characters"));
+    }
+    Ok(id.to_string())
+}
+
+async fn record_exception(state: &AppState, staff_id: &str, kind: &str, message: String) {
+    let row = NewException {
+        staff_id: Some(staff_id.to_string()),
+        module_id: None,
+        completion_id: None,
+        kind: kind.to_string(),
+        message,
+        detail: json!({}),
+    };
+    if let Err(err) = state.db.insert_exception(&row).await {
+        tracing::error!(?err, "could not record exception");
+    }
+}
+
+async fn validate_staff(
+    State(state): State<AppState>,
+    Json(body): Json<StaffBody>,
+) -> Result<Json<ValidateResponse>, ApiError> {
+    let staff_id = clean_staff_id(&body.staff_id)?;
+    let employee = match lookup_configured_staff(&state, &staff_id).await {
+        Ok(Some(employee)) => {
+            state
+                .db
+                .upsert_employee(&employee.staff_id, &employee.name, &employee.work_area)
+                .await?;
+            employee
+        }
+        Ok(None) => return Err(ApiError::new(StatusCode::NOT_FOUND, "Unknown StaffID")),
+        Err(IntegrationError::NotConfigured) => state
+            .db
+            .get_employee(&staff_id)
+            .await?
+            .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Unknown StaffID"))?,
+        Err(err) => {
+            let message = err.to_string();
+            record_exception(&state, &staff_id, "staff_validation", message).await;
+            if let Some(cached) = state.db.get_employee(&staff_id).await? {
+                cached
+            } else {
+                let status = match err {
+                    IntegrationError::Rejected(_) => StatusCode::BAD_GATEWAY,
+                    _ => StatusCode::SERVICE_UNAVAILABLE,
+                };
+                return Err(ApiError::new(status, "StaffID validation is unavailable"));
+            }
+        }
+    };
+    let completions = state.db.completions_for_staff(&employee.staff_id).await?;
+    Ok(Json(ValidateResponse {
+        staff_id: employee.staff_id,
+        name: employee.name,
+        work_area: employee.work_area,
+        completions,
+    }))
+}
+
+#[derive(Deserialize)]
+struct ModuleQuery {
+    staff_id: String,
+    work_area: Option<String>,
+}
+
+#[derive(Serialize)]
+struct ModuleListResponse {
+    staff_id: String,
+    work_area: String,
+    work_areas: Vec<String>,
+    modules: Vec<ModuleListItem>,
+}
+
+async fn list_modules(
+    State(state): State<AppState>,
+    Query(query): Query<ModuleQuery>,
+) -> Result<Json<ModuleListResponse>, ApiError> {
+    let staff_id = clean_staff_id(&query.staff_id)?;
+    let employee = state
+        .db
+        .get_employee(&staff_id)
+        .await?
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Unknown StaffID"))?;
+    let filter = query.work_area.as_deref().map(str::trim).filter(|value| !value.is_empty() && *value != "all");
+    let modules = state
+        .db
+        .list_modules(&employee.staff_id, &employee.work_area, filter)
+        .await?;
+    let work_areas = state.db.work_areas_for(&employee.work_area).await?;
+    Ok(Json(ModuleListResponse {
+        staff_id: employee.staff_id,
+        work_area: employee.work_area,
+        work_areas,
+        modules,
+    }))
+}
+
+#[derive(Deserialize)]
+struct StartBody {
+    staff_id: String,
+    #[serde(default)]
+    refresher: bool,
+}
+
+#[derive(Serialize)]
+struct QuestionOut {
+    id: Uuid,
+    position: i32,
+    prompt: String,
+    choices: Vec<String>,
+}
+
+#[derive(Serialize)]
+struct SegmentOut {
+    id: Uuid,
+    position: i32,
+    title: String,
+    start_seconds: f64,
+    gate_seconds: f64,
+    questions: Vec<QuestionOut>,
+}
+
+#[derive(Serialize)]
+struct PlayState {
+    module_id: Uuid,
+    doc_id: String,
+    title: String,
+    video_url: String,
+    can_seek: bool,
+    cycle: i32,
+    unlocked_segment: i32,
+    position_seconds: f64,
+    segment_results: Value,
+    segments: Vec<SegmentOut>,
+    has_completion: bool,
+}
+
+fn allowed_seconds(segments: &[SegmentFull], unlocked: i32) -> f64 {
+    segments
+        .iter()
+        .find(|segment| segment.position == unlocked)
+        .map(|segment| segment.gate_seconds)
+        .unwrap_or(f64::MAX)
+}
+
+fn resolved_count(results: &Value) -> usize {
+    results.as_object().map(|map| map.len()).unwrap_or(0)
+}
+
+async fn load_visible_module(
+    state: &AppState,
+    id: Uuid,
+    employee: &Employee,
+    admin: bool,
+) -> Result<(Module, Vec<SegmentFull>), ApiError> {
+    let (module, segments) = state
+        .db
+        .module_detail(id)
+        .await?
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Module not found"))?;
+    if !module.visible && !admin {
+        return Err(ApiError::new(StatusCode::NOT_FOUND, "Module not found"));
+    }
+    if let Some(area) = module.work_area.as_deref() {
+        if !admin && area != employee.work_area {
+            return Err(ApiError::new(
+                StatusCode::FORBIDDEN,
+                "This module is for a different work area",
+            ));
+        }
+    }
+    Ok((module, segments))
+}
+
+async fn start_module(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(body): Json<StartBody>,
+) -> Result<Json<PlayState>, ApiError> {
+    let staff_id = clean_staff_id(&body.staff_id)?;
+    let employee = state
+        .db
+        .get_employee(&staff_id)
+        .await?
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Unknown StaffID"))?;
+    let admin = auth::is_admin(&headers, &state.session_secret);
+    let (module, segments) = load_visible_module(&state, id, &employee, admin).await?;
+    let progress = if body.refresher {
+        let existing = state.db.get_progress(&staff_id, id).await?;
+        let finished = existing
+            .as_ref()
+            .map(|progress| resolved_count(&progress.segment_results) >= segments.len() && !segments.is_empty())
+            .unwrap_or(false);
+        let has_completion = state.db.has_completion(&staff_id, id).await?;
+        if !finished && !has_completion {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                "Finish the module before starting a refresher",
+            ));
+        }
+        state.db.restart_cycle(&staff_id, id).await?
+    } else {
+        state.db.ensure_progress(&staff_id, id).await?
+    };
+    let has_completion = state.db.has_completion(&staff_id, id).await?;
+    Ok(Json(play_state(module, segments, progress, has_completion, admin)))
+}
+
+fn play_state(
+    module: Module,
+    segments: Vec<SegmentFull>,
+    progress: Progress,
+    has_completion: bool,
+    can_seek: bool,
+) -> PlayState {
+    let mut position = progress.position_seconds;
+    if !can_seek {
+        let allowed = allowed_seconds(&segments, progress.unlocked_segment);
+        if position > allowed {
+            position = allowed;
+        }
+    }
+    let segments_out = segments
+        .iter()
+        .map(|segment| SegmentOut {
+            id: segment.id,
+            position: segment.position,
+            title: segment.title.clone(),
+            start_seconds: segment.start_seconds,
+            gate_seconds: segment.gate_seconds,
+            questions: segment
+                .questions
+                .iter()
+                .map(|question| QuestionOut {
+                    id: question.id,
+                    position: question.position,
+                    prompt: question.prompt.clone(),
+                    choices: question.choices.clone(),
+                })
+                .collect(),
+        })
+        .collect();
+    PlayState {
+        module_id: module.id,
+        doc_id: module.doc_id,
+        title: module.title,
+        video_url: format!("/videos/{}", module.video_filename),
+        can_seek,
+        cycle: progress.cycle,
+        unlocked_segment: progress.unlocked_segment,
+        position_seconds: position,
+        segment_results: progress.segment_results,
+        segments: segments_out,
+        has_completion,
+    }
+}
+
+#[derive(Deserialize)]
+struct AnswerBody {
+    staff_id: String,
+    segment_id: Uuid,
+    answers: Vec<ChoiceBody>,
+}
+
+#[derive(Deserialize)]
+struct ChoiceBody {
+    question_id: Uuid,
+    choice_index: i32,
+}
+
+#[derive(Serialize)]
+struct AnswerResponse {
+    passed: bool,
+    attempt_number: i32,
+    attempts_allowed: i32,
+    action: &'static str,
+    restart_at_seconds: f64,
+    segment_result: Option<&'static str>,
+    unlocked_segment: i32,
+}
+
+async fn answer_gate(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    Json(body): Json<AnswerBody>,
+) -> Result<Json<AnswerResponse>, ApiError> {
+    let staff_id = clean_staff_id(&body.staff_id)?;
+    let employee = state
+        .db
+        .get_employee(&staff_id)
+        .await?
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Unknown StaffID"))?;
+    let (_module, segments) = load_visible_module(&state, id, &employee, false).await?;
+    let progress = state
+        .db
+        .get_progress(&staff_id, id)
+        .await?
+        .ok_or_else(|| ApiError::bad("Start the module first"))?;
+    let segment = segments
+        .iter()
+        .find(|segment| segment.id == body.segment_id)
+        .ok_or_else(|| ApiError::bad("Unknown gate"))?;
+    if segment.position != progress.unlocked_segment {
+        return Err(ApiError::new(StatusCode::CONFLICT, "That gate is not active"));
+    }
+    if progress
+        .segment_results
+        .get(segment.position.to_string())
+        .is_some()
+    {
+        return Err(ApiError::new(StatusCode::CONFLICT, "That gate is already decided"));
+    }
+    let used = state
+        .db
+        .attempt_count(&staff_id, segment.id, progress.cycle)
+        .await?;
+    if used >= ATTEMPTS_ALLOWED {
+        return Err(ApiError::new(StatusCode::CONFLICT, "No tries left for this gate"));
+    }
+    let mut passed = true;
+    let mut stored = Vec::new();
+    for question in &segment.questions {
+        let chosen = body
+            .answers
+            .iter()
+            .find(|answer| answer.question_id == question.id)
+            .map(|answer| answer.choice_index)
+            .unwrap_or(-1);
+        if chosen != question.correct_index {
+            passed = false;
+        }
+        stored.push(json!({
+            "question_id": question.id,
+            "chosen_index": chosen,
+        }));
+    }
+    if segment.questions.is_empty() {
+        passed = true;
+    }
+    let attempt_number = used + 1;
+    let answers = Value::Array(stored);
+    state
+        .db
+        .insert_attempt(
+            &staff_id,
+            segment.id,
+            progress.cycle,
+            attempt_number,
+            passed,
+            &answers,
+        )
+        .await?;
+
+    if passed {
+        let unlocked = segment.position + 1;
+        state
+            .db
+            .mark_segment(&staff_id, id, segment.position, "tick", unlocked)
+            .await?;
+        return Ok(Json(AnswerResponse {
+            passed: true,
+            attempt_number,
+            attempts_allowed: ATTEMPTS_ALLOWED,
+            action: "continue",
+            restart_at_seconds: segment.start_seconds,
+            segment_result: Some("tick"),
+            unlocked_segment: unlocked,
+        }));
+    }
+    if attempt_number < ATTEMPTS_ALLOWED {
+        return Ok(Json(AnswerResponse {
+            passed: false,
+            attempt_number,
+            attempts_allowed: ATTEMPTS_ALLOWED,
+            action: "restart",
+            restart_at_seconds: segment.start_seconds,
+            segment_result: None,
+            unlocked_segment: progress.unlocked_segment,
+        }));
+    }
+    let unlocked = segment.position + 1;
+    state
+        .db
+        .mark_segment(&staff_id, id, segment.position, "cross", unlocked)
+        .await?;
+    Ok(Json(AnswerResponse {
+        passed: false,
+        attempt_number,
+        attempts_allowed: ATTEMPTS_ALLOWED,
+        action: "continue",
+        restart_at_seconds: segment.start_seconds,
+        segment_result: Some("cross"),
+        unlocked_segment: unlocked,
+    }))
+}
+
+#[derive(Deserialize)]
+struct StaffQuery {
+    staff_id: String,
+}
+
+#[derive(Serialize)]
+struct ReviewQuestion {
+    prompt: String,
+    choices: Vec<String>,
+    chosen_index: i32,
+    correct_index: i32,
+}
+
+#[derive(Serialize)]
+struct ReviewSegment {
+    title: String,
+    result: String,
+    questions: Vec<ReviewQuestion>,
+}
+
+#[derive(Serialize)]
+struct ReviewResponse {
+    module_id: Uuid,
+    doc_id: String,
+    title: String,
+    staff_id: String,
+    staff_name: String,
+    work_area: String,
+    segments: Vec<ReviewSegment>,
+}
+
+fn chosen_index(answers: &Value, question_id: Uuid) -> i32 {
+    let Some(items) = answers.as_array() else {
+        return -1;
+    };
+    let needle = question_id.to_string();
+    for item in items {
+        if item.get("question_id").and_then(Value::as_str) == Some(needle.as_str()) {
+            return item
+                .get("chosen_index")
+                .and_then(Value::as_i64)
+                .unwrap_or(-1) as i32;
+        }
+    }
+    -1
+}
+
+async fn review_module(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    Query(query): Query<StaffQuery>,
+) -> Result<Json<ReviewResponse>, ApiError> {
+    let staff_id = clean_staff_id(&query.staff_id)?;
+    let employee = state
+        .db
+        .get_employee(&staff_id)
+        .await?
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Unknown StaffID"))?;
+    let (module, segments) = load_visible_module(&state, id, &employee, false).await?;
+    let progress = state
+        .db
+        .get_progress(&staff_id, id)
+        .await?
+        .ok_or_else(|| ApiError::bad("Start the module first"))?;
+    if segments.is_empty() || resolved_count(&progress.segment_results) < segments.len() {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "Finish every gate before sign-off",
+        ));
+    }
+    let ids: Vec<Uuid> = segments.iter().map(|segment| segment.id).collect();
+    let attempts = state
+        .db
+        .latest_attempts(&staff_id, progress.cycle, &ids)
+        .await?;
+    let segments_out = segments
+        .iter()
+        .map(|segment| {
+            let result = progress
+                .segment_results
+                .get(segment.position.to_string())
+                .and_then(Value::as_str)
+                .unwrap_or("cross")
+                .to_string();
+            let answers = attempts
+                .iter()
+                .find(|attempt| attempt.segment_id == segment.id)
+                .map(|attempt| attempt.answers.clone())
+                .unwrap_or(Value::Array(Vec::new()));
+            ReviewSegment {
+                title: segment.title.clone(),
+                result,
+                questions: segment
+                    .questions
+                    .iter()
+                    .map(|question| ReviewQuestion {
+                        prompt: question.prompt.clone(),
+                        choices: question.choices.clone(),
+                        chosen_index: chosen_index(&answers, question.id),
+                        correct_index: question.correct_index,
+                    })
+                    .collect(),
+            }
+        })
+        .collect();
+    Ok(Json(ReviewResponse {
+        module_id: module.id,
+        doc_id: module.doc_id,
+        title: module.title,
+        staff_id: employee.staff_id,
+        staff_name: employee.name,
+        work_area: employee.work_area,
+        segments: segments_out,
+    }))
+}
+
+#[derive(Deserialize)]
+struct ProgressBody {
+    staff_id: String,
+    module_id: Uuid,
+    position_seconds: f64,
+}
+
+#[derive(Serialize)]
+struct ProgressResponse {
+    position_seconds: f64,
+}
+
+async fn save_progress(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<ProgressBody>,
+) -> Result<Json<ProgressResponse>, ApiError> {
+    let staff_id = clean_staff_id(&body.staff_id)?;
+    if !body.position_seconds.is_finite() || body.position_seconds < 0.0 {
+        return Err(ApiError::bad("Invalid position"));
+    }
+    let employee = state
+        .db
+        .get_employee(&staff_id)
+        .await?
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Unknown StaffID"))?;
+    let progress = state
+        .db
+        .get_progress(&staff_id, body.module_id)
+        .await?
+        .ok_or_else(|| ApiError::bad("Start the module first"))?;
+    let admin = auth::is_admin(&headers, &state.session_secret);
+    let (_module, segments) = load_visible_module(&state, body.module_id, &employee, admin).await?;
+    let mut position = body.position_seconds;
+    if !admin {
+        let allowed = allowed_seconds(&segments, progress.unlocked_segment);
+        if position > allowed {
+            position = allowed;
+        }
+    }
+    state
+        .db
+        .save_position(&staff_id, body.module_id, position)
+        .await?;
+    Ok(Json(ProgressResponse {
+        position_seconds: position,
+    }))
+}
+
+#[derive(Deserialize)]
+struct CompletionBody {
+    staff_id: String,
+    module_id: Uuid,
+    confirmed: bool,
+    signature_png_base64: String,
+    pdf_base64: String,
+}
+
+#[derive(Serialize)]
+struct ExceptionBrief {
+    id: Uuid,
+    kind: String,
+    message: String,
+}
+
+#[derive(Serialize)]
+struct CompletionResponse {
+    completion_id: Uuid,
+    completed_at: chrono::DateTime<chrono::Utc>,
+    swp_status: String,
+    filehold_status: String,
+    exceptions: Vec<ExceptionBrief>,
+}
+
+fn decode_payload(input: &str) -> Result<Vec<u8>, ApiError> {
+    let data = input.split_once(',').map(|(_, rest)| rest).unwrap_or(input);
+    base64::engine::general_purpose::STANDARD
+        .decode(data.trim())
+        .or_else(|_| base64::engine::general_purpose::STANDARD.decode(data.trim().replace('\n', "")))
+        .map_err(|_| ApiError::bad("Could not read the attached file"))
+}
+
+async fn complete_module(
+    State(state): State<AppState>,
+    Json(body): Json<CompletionBody>,
+) -> Result<Json<CompletionResponse>, ApiError> {
+    if !body.confirmed {
+        return Err(ApiError::bad("Confirm the record before submitting"));
+    }
+    let staff_id = clean_staff_id(&body.staff_id)?;
+    let employee = state
+        .db
+        .get_employee(&staff_id)
+        .await?
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Unknown StaffID"))?;
+    let (module, segments) = load_visible_module(&state, body.module_id, &employee, false).await?;
+    let progress = state
+        .db
+        .get_progress(&staff_id, module.id)
+        .await?
+        .ok_or_else(|| ApiError::bad("Start the module first"))?;
+    if segments.is_empty() || resolved_count(&progress.segment_results) < segments.len() {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "Finish every gate before sign-off",
+        ));
+    }
+    let signature = decode_payload(&body.signature_png_base64)?;
+    let pdf = decode_payload(&body.pdf_base64)?;
+    if signature.len() < 32 || !signature.starts_with(b"\x89PNG") {
+        return Err(ApiError::bad("Draw a signature"));
+    }
+    if signature.len() > 1_500_000 {
+        return Err(ApiError::bad("Signature is too large"));
+    }
+    if pdf.len() < 32 || !pdf.starts_with(b"%PDF") {
+        return Err(ApiError::bad("Certificate PDF was not valid"));
+    }
+    if pdf.len() > 12_000_000 {
+        return Err(ApiError::bad("Certificate PDF is too large"));
+    }
+    let record = state
+        .db
+        .insert_completion(&NewCompletion {
+            staff_id: staff_id.clone(),
+            module_id: module.id,
+            doc_id: module.doc_id.clone(),
+            segment_results: progress.segment_results.clone(),
+            signature_png: signature,
+            pdf: pdf.clone(),
+        })
+        .await?;
+
+    let mut swp_status = "skipped".to_string();
+    let mut filehold_status = "skipped".to_string();
+    let mut filehold_id = None;
+    let mut exceptions = Vec::new();
+    let completed = record.completed_at.to_rfc3339();
+
+    match state
+        .integrations
+        .update_completion(&staff_id, &module.doc_id, &completed, "Completed")
+        .await
+    {
+        Ok(()) => swp_status = "ok".to_string(),
+        Err(IntegrationError::NotConfigured) => {}
+        Err(err) => {
+            swp_status = "failed".to_string();
+            let message = err.to_string();
+            let id = state
+                .db
+                .insert_exception(&NewException {
+                    staff_id: Some(staff_id.clone()),
+                    module_id: Some(module.id),
+                    completion_id: Some(record.id),
+                    kind: "swp_update".into(),
+                    message: message.clone(),
+                    detail: json!({ "doc_id": module.doc_id, "status": "Completed" }),
+                })
+                .await?;
+            exceptions.push(ExceptionBrief {
+                id,
+                kind: "swp_update".into(),
+                message,
+            });
+        }
+    }
+
+    let metadata = json!({
+        "DocumentSchema": "HR-WHS",
+        "EmployeeID": staff_id,
+        "DocID": module.doc_id,
+        "StaffName": employee.name,
+        "ModuleTitle": module.title,
+        "CompletedAt": completed,
+    });
+    let filename = format!("{}-{}.pdf", module.doc_id, staff_id);
+    match state.integrations.upload_pdf(&filename, &pdf, &metadata).await {
+        Ok(id) => {
+            filehold_status = "ok".to_string();
+            filehold_id = Some(id);
+        }
+        Err(IntegrationError::NotConfigured) => {}
+        Err(err) => {
+            filehold_status = "failed".to_string();
+            let message = err.to_string();
+            let id = state
+                .db
+                .insert_exception(&NewException {
+                    staff_id: Some(staff_id.clone()),
+                    module_id: Some(module.id),
+                    completion_id: Some(record.id),
+                    kind: "filehold_upload".into(),
+                    message: message.clone(),
+                    detail: metadata,
+                })
+                .await?;
+            exceptions.push(ExceptionBrief {
+                id,
+                kind: "filehold_upload".into(),
+                message,
+            });
+        }
+    }
+    state
+        .db
+        .update_completion_status(
+            record.id,
+            &swp_status,
+            &filehold_status,
+            filehold_id.as_deref(),
+        )
+        .await?;
+    Ok(Json(CompletionResponse {
+        completion_id: record.id,
+        completed_at: record.completed_at,
+        swp_status,
+        filehold_status,
+        exceptions,
+    }))
+}
+
+#[derive(Deserialize)]
+struct LoginBody {
+    username: String,
+    password: String,
+}
+
+async fn admin_login(State(state): State<AppState>, Json(body): Json<LoginBody>) -> Response {
+    if !admin_credentials_ok(body.username.trim(), &body.password) {
+        return ApiError::new(StatusCode::UNAUTHORIZED, "Wrong admin login").into_response();
+    }
+    let token = auth::issue_token(&state.session_secret, 60 * 60 * 12);
+    let cookie = auth::set_cookie_header(&token, 60 * 60 * 12);
+    (
+        [(header::SET_COOKIE, cookie)],
+        Json(json!({ "ok": true })),
+    )
+        .into_response()
+}
+
+async fn admin_logout() -> Response {
+    (
+        [(header::SET_COOKIE, auth::set_cookie_header("", 0))],
+        Json(json!({ "ok": true })),
+    )
+        .into_response()
+}
+
+fn require_admin(headers: &HeaderMap, secret: &str) -> Result<(), ApiError> {
+    if auth::is_admin(headers, secret) {
+        Ok(())
+    } else {
+        Err(ApiError::new(StatusCode::UNAUTHORIZED, "Admin login required"))
+    }
+}
+
+async fn admin_me(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<Value>, ApiError> {
+    require_admin(&headers, &state.session_secret)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn list_exceptions(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<ExceptionRow>>, ApiError> {
+    require_admin(&headers, &state.session_secret)?;
+    Ok(Json(state.db.list_exceptions().await?))
+}
+
+async fn retry_exception(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Result<Json<Value>, ApiError> {
+    require_admin(&headers, &state.session_secret)?;
+    let exception = state
+        .db
+        .get_exception(id)
+        .await?
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Exception not found"))?;
+    if exception.resolved_at.is_some() {
+        return Ok(Json(json!({ "ok": true, "resolved": true })));
+    }
+    let completion_id = exception
+        .completion_id
+        .ok_or_else(|| ApiError::bad("This exception has no completion to retry"))?;
+    let completion = state
+        .db
+        .get_completion(completion_id)
+        .await?
+        .ok_or_else(|| ApiError::bad("Completion record is missing"))?;
+    let result = match exception.kind.as_str() {
+        "swp_update" => {
+            state
+                .integrations
+                .update_completion(
+                    &completion.staff_id,
+                    &completion.doc_id,
+                    &completion.completed_at.to_rfc3339(),
+                    "Completed",
+                )
+                .await
+                .map(|_| None)
+        }
+        "filehold_upload" => {
+            let metadata = json!({
+                "DocumentSchema": "HR-WHS",
+                "EmployeeID": completion.staff_id,
+                "DocID": completion.doc_id,
+                "CompletedAt": completion.completed_at.to_rfc3339(),
+            });
+            let filename = format!("{}-{}.pdf", completion.doc_id, completion.staff_id);
+            state
+                .integrations
+                .upload_pdf(&filename, &completion.pdf, &metadata)
+                .await
+                .map(Some)
+        }
+        _ => return Err(ApiError::bad("This exception cannot be retried")),
+    };
+    match result {
+        Ok(filehold_id) => {
+            if exception.kind == "swp_update" {
+                state.db.set_swp_status(completion.id, "ok").await?;
+            } else {
+                state
+                    .db
+                    .set_filehold_status(completion.id, "ok", filehold_id.as_deref())
+                    .await?;
+            }
+            state.db.resolve_exception(id).await?;
+            Ok(Json(json!({ "ok": true, "resolved": true })))
+        }
+        Err(IntegrationError::NotConfigured) => Err(ApiError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "That system is not configured",
+        )),
+        Err(err) => {
+            state.db.touch_exception(id, &err.to_string()).await?;
+            Err(ApiError::new(StatusCode::BAD_GATEWAY, err.to_string()))
+        }
+    }
+}
+
+async fn admin_modules(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<Module>>, ApiError> {
+    require_admin(&headers, &state.session_secret)?;
+    Ok(Json(state.db.admin_list_modules().await?))
+}
+
+#[derive(Serialize)]
+struct AdminQuestion {
+    prompt: String,
+    choices: Vec<String>,
+    correct_index: i32,
+}
+
+#[derive(Serialize)]
+struct AdminSegment {
+    title: String,
+    start_seconds: f64,
+    gate_seconds: f64,
+    questions: Vec<AdminQuestion>,
+}
+
+#[derive(Serialize)]
+struct AdminModuleDetail {
+    id: Uuid,
+    doc_id: String,
+    title: String,
+    work_area: Option<String>,
+    visible: bool,
+    video_filename: String,
+    segments: Vec<AdminSegment>,
+}
+
+async fn admin_module(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Result<Json<AdminModuleDetail>, ApiError> {
+    require_admin(&headers, &state.session_secret)?;
+    let (module, segments) = state
+        .db
+        .module_detail(id)
+        .await?
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Module not found"))?;
+    Ok(Json(AdminModuleDetail {
+        id: module.id,
+        doc_id: module.doc_id,
+        title: module.title,
+        work_area: module.work_area,
+        visible: module.visible,
+        video_filename: module.video_filename,
+        segments: segments
+            .into_iter()
+            .map(|segment| AdminSegment {
+                title: segment.title,
+                start_seconds: segment.start_seconds,
+                gate_seconds: segment.gate_seconds,
+                questions: segment
+                    .questions
+                    .into_iter()
+                    .map(|question| AdminQuestion {
+                        prompt: question.prompt,
+                        choices: question.choices,
+                        correct_index: question.correct_index,
+                    })
+                    .collect(),
+            })
+            .collect(),
+    }))
+}
+
+#[derive(Deserialize)]
+struct ModuleBody {
+    id: Option<Uuid>,
+    doc_id: String,
+    title: String,
+    work_area: Option<String>,
+    visible: bool,
+    video_filename: String,
+    segments: Vec<SegmentBody>,
+}
+
+#[derive(Deserialize)]
+struct SegmentBody {
+    title: String,
+    start_seconds: f64,
+    gate_seconds: f64,
+    questions: Vec<QuestionBody>,
+}
+
+#[derive(Deserialize)]
+struct QuestionBody {
+    prompt: String,
+    choices: Vec<String>,
+    correct_index: i32,
+}
+
+fn draft_from(body: ModuleBody) -> Result<ModuleDraft, ApiError> {
+    let doc_id = body.doc_id.trim().to_string();
+    let title = body.title.trim().to_string();
+    if doc_id.is_empty() || title.is_empty() {
+        return Err(ApiError::bad("DocID and title are required"));
+    }
+    if !video::safe_filename(body.video_filename.trim()) {
+        return Err(ApiError::bad("Video file must be a single .mp4 name"));
+    }
+    if body.segments.is_empty() {
+        return Err(ApiError::bad("Add at least one segment"));
+    }
+    let mut segments = Vec::new();
+    for segment in body.segments {
+        if !segment.start_seconds.is_finite()
+            || !segment.gate_seconds.is_finite()
+            || segment.start_seconds < 0.0
+            || segment.gate_seconds < segment.start_seconds
+        {
+            return Err(ApiError::bad("Segment times are not valid"));
+        }
+        let title = segment.title.trim().to_string();
+        if title.is_empty() {
+            return Err(ApiError::bad("Each segment needs a title"));
+        }
+        if segment.questions.is_empty() {
+            return Err(ApiError::bad("Each gate needs a question"));
+        }
+        let mut questions = Vec::new();
+        for question in segment.questions {
+            let prompt = question.prompt.trim().to_string();
+            let choices: Vec<String> = question
+                .choices
+                .into_iter()
+                .map(|choice| choice.trim().to_string())
+                .filter(|choice| !choice.is_empty())
+                .collect();
+            if prompt.is_empty() || choices.len() < 2 {
+                return Err(ApiError::bad("Each question needs a prompt and at least two choices"));
+            }
+            if question.correct_index < 0 || question.correct_index as usize >= choices.len() {
+                return Err(ApiError::bad("Correct choice is out of range"));
+            }
+            questions.push(NewQuestion {
+                prompt,
+                choices,
+                correct_index: question.correct_index,
+            });
+        }
+        segments.push(NewSegment {
+            title,
+            start_seconds: segment.start_seconds,
+            gate_seconds: segment.gate_seconds,
+            questions,
+        });
+    }
+    segments.sort_by(|a, b| a.start_seconds.partial_cmp(&b.start_seconds).unwrap_or(std::cmp::Ordering::Equal));
+    let work_area = body
+        .work_area
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty());
+    Ok(ModuleDraft {
+        id: body.id,
+        doc_id,
+        title,
+        work_area,
+        visible: body.visible,
+        video_filename: body.video_filename.trim().to_string(),
+        segments,
+    })
+}
+
+async fn save_module(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<ModuleBody>,
+) -> Result<Json<Value>, ApiError> {
+    require_admin(&headers, &state.session_secret)?;
+    let draft = draft_from(body)?;
+    match state.db.upsert_module(&draft).await {
+        Ok(id) => Ok(Json(json!({ "id": id }))),
+        Err(err) if is_unique(&err) => Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "A module with that DocID already exists",
+        )),
+        Err(err) => Err(err.into()),
+    }
+}
+
+#[derive(Deserialize)]
+struct VisibleBody {
+    visible: bool,
+}
+
+async fn set_module_visible(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(body): Json<VisibleBody>,
+) -> Result<Json<Value>, ApiError> {
+    require_admin(&headers, &state.session_secret)?;
+    if !state.db.set_visible(id, body.visible).await? {
+        return Err(ApiError::new(StatusCode::NOT_FOUND, "Module not found"));
+    }
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn get_settings(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<Value>, ApiError> {
+    require_admin(&headers, &state.session_secret)?;
+    Ok(Json(public_settings(&state).await?))
+}
+
+#[derive(Deserialize)]
+struct SettingsBody {
+    video_base_path: Option<String>,
+    staff_api_base: Option<String>,
+    staff_api_endpoint: Option<String>,
+    staff_api_key: Option<String>,
+}
+
+async fn put_settings(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<SettingsBody>,
+) -> Result<Json<Value>, ApiError> {
+    require_admin(&headers, &state.session_secret)?;
+    let touches_staff = body.staff_api_base.is_some()
+        || body.staff_api_endpoint.is_some()
+        || body.staff_api_key.is_some();
+    if body.video_base_path.is_none() && !touches_staff {
+        return Err(ApiError::bad("Nothing to save"));
+    }
+    if let Some(path) = body.video_base_path.as_deref() {
+        let path = path.trim();
+        if path.is_empty() {
+            return Err(ApiError::bad("Enter a video folder path"));
+        }
+        state.db.set_setting("video_base_path", path).await?;
+        *state
+            .video_base
+            .write()
+            .unwrap_or_else(|err| err.into_inner()) = PathBuf::from(path);
+    }
+    if body.staff_api_base.is_some() || body.staff_api_endpoint.is_some() || body.staff_api_key.is_some() {
+        save_staff_api(&state, &body).await?;
+    }
+    Ok(Json(public_settings(&state).await?))
+}
+
+async fn public_settings(state: &AppState) -> Result<Value, ApiError> {
+    let path = state
+        .video_base
+        .read()
+        .unwrap_or_else(|err| err.into_inner())
+        .display()
+        .to_string();
+    let base = state
+        .db
+        .get_setting("staff_api_base")
+        .await?
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| DEFAULT_STAFF_API_BASE.to_string());
+    let endpoint = state
+        .db
+        .get_setting("staff_api_endpoint")
+        .await?
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| DEFAULT_STAFF_ENDPOINT.to_string());
+    let key_set = state
+        .db
+        .get_setting("staff_api_key")
+        .await?
+        .is_some_and(|value| !value.is_empty());
+    Ok(json!({
+        "video_base_path": path,
+        "staff_api_base": base,
+        "staff_api_endpoint": endpoint,
+        "staff_api_key_set": key_set,
+    }))
+}
+
+async fn save_staff_api(state: &AppState, body: &SettingsBody) -> Result<(), ApiError> {
+    let current_base = state.db.get_setting("staff_api_base").await?;
+    let current_endpoint = state.db.get_setting("staff_api_endpoint").await?;
+    let current_key = state.db.get_setting("staff_api_key").await?;
+    let base = match body.staff_api_base.as_deref() {
+        Some(value) => check_base_url(value).map_err(|err| ApiError::bad(err.to_string()))?,
+        None => current_base
+            .filter(|value| !value.trim().is_empty())
+            .unwrap_or_else(|| DEFAULT_STAFF_API_BASE.to_string()),
+    };
+    let endpoint = match body.staff_api_endpoint.as_deref() {
+        Some(value) => check_endpoint(value).map_err(|err| ApiError::bad(err.to_string()))?,
+        None => current_endpoint
+            .filter(|value| !value.trim().is_empty())
+            .unwrap_or_else(|| DEFAULT_STAFF_ENDPOINT.to_string()),
+    };
+    let mut key = current_key.unwrap_or_default();
+    if let Some(incoming) = body.staff_api_key.as_deref() {
+        if !incoming.is_empty() {
+            key = check_api_key(incoming).map_err(|err| ApiError::bad(err.to_string()))?;
+        }
+    }
+    if !key.is_empty() && (base.contains(&key) || endpoint.contains(&key)) {
+        return Err(ApiError::bad("Keep the API key in the key field"));
+    }
+    state.db.set_setting("staff_api_base", &base).await?;
+    state.db.set_setting("staff_api_endpoint", &endpoint).await?;
+    if !key.is_empty() {
+        state.db.set_setting("staff_api_key", &key).await?;
+    }
+    Ok(())
+}
+
+async fn lookup_configured_staff(
+    state: &AppState,
+    staff_id: &str,
+) -> Result<Option<crate::models::Employee>, IntegrationError> {
+    let key = match state.db.get_setting("staff_api_key").await {
+        Ok(Some(value)) if !value.is_empty() => value,
+        Ok(_) => return Err(IntegrationError::NotConfigured),
+        Err(err) => return Err(IntegrationError::Unavailable(err.to_string())),
+    };
+    let base = state
+        .db
+        .get_setting("staff_api_base")
+        .await
+        .map_err(|err| IntegrationError::Unavailable(err.to_string()))?
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| DEFAULT_STAFF_API_BASE.to_string());
+    let endpoint = state
+        .db
+        .get_setting("staff_api_endpoint")
+        .await
+        .map_err(|err| IntegrationError::Unavailable(err.to_string()))?
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| DEFAULT_STAFF_ENDPOINT.to_string());
+    state
+        .integrations
+        .lookup_staff(
+            &StaffApi {
+                base,
+                endpoint,
+                key,
+            },
+            staff_id,
+        )
+        .await
+}
+
+async fn stream_video(
+    State(state): State<AppState>,
+    Path(file): Path<String>,
+    method: Method,
+    headers: HeaderMap,
+) -> Response {
+    let base = state
+        .video_base
+        .read()
+        .unwrap_or_else(|err| err.into_inner())
+        .clone();
+    let range = headers
+        .get(header::RANGE)
+        .and_then(|value| value.to_str().ok())
+        .map(|value| value.to_string());
+    video::stream_response(&base, &file, &method, range.as_deref()).await
+}
