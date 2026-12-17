@@ -53,6 +53,29 @@ Open `http://<this-machine>:8081` from the LAN or the VPN. Ports 8080, 5173, and
 
 StaffID lookup uses the Vision API saved under Admin → Staff API. Until that key is saved, StaffIDs `1001` (Workshop), `1002` (Warehouse) and `1003` (Workshop) come from the local cache. Admin is `admin` / `admin`.
 
+## Updates
+
+Admin → Maintenance. Turn maintenance mode on, then **Pull, Build & Restart**. The update is refused with HTTP 400 while maintenance mode is off. Learners see “System under maintenance” until an admin turns it off. The admin login stays available.
+
+The server runs:
+
+1. `git pull`
+2. If `package.json` or `Cargo.toml` changed, or **Force npm install and cargo build** is checked: `npm install`, then `cargo build --release`. A `package-lock.json` change installs. A `Cargo.lock` or `server/**/*.rs` change builds the release binary.
+3. `npm run build`, so the UI served from `build/` matches the pull.
+4. If every step succeeded, restart. A failed command does not restart. stdout and stderr come back in the JSON `output` field.
+
+After a restart the admin page shows that log, counts down, then reloads once `/api/health` answers.
+
+`deploy/tm-lms.service` is the unit. Its `ExecStart` is `deploy/tm-lms-run.sh`, which runs `server/target/release/tm-lms`. The update calls `systemctl restart tm-lms` (then `sudo -n systemctl restart tm-lms`). If both fail, the process writes `run/restart-requested` and exits. The wrapper starts the new binary when that file is present. `Restart=on-failure` does not restart a clean exit, so use the wrapper (or a sudoers rule that allows the restart). Install once, as root, and do not point it at a checkout that is not this tree:
+
+```bash
+sudo cp deploy/tm-lms.service /etc/systemd/system/tm-lms.service
+sudo systemctl daemon-reload
+sudo systemctl enable --now tm-lms
+```
+
+Without the unit or the wrapper, a successful update stops the process and leaves it stopped.
+
 ## Non-goals for v1
 
 - Offline support

@@ -34,6 +34,11 @@
 	let staffEndpoint = $state("");
 	let staffKey = $state("");
 	let staffKeySet = $state(false);
+	let maintenance = $state(false);
+	let forceBuild = $state(false);
+	let updating = $state(false);
+	let updateLog = $state("");
+	let countdown = $state(0);
 	let modules = $state<ModuleRow[]>([]);
 	let exceptions = $state<ExceptionRow[]>([]);
 	let docId = $state("");
@@ -61,11 +66,13 @@
 			staff_api_base: string;
 			staff_api_endpoint: string;
 			staff_api_key_set: boolean;
+			maintenance: boolean;
 		}>("/api/admin/settings");
 		videoPath = settings.video_base_path;
 		staffBase = settings.staff_api_base;
 		staffEndpoint = settings.staff_api_endpoint;
 		staffKeySet = settings.staff_api_key_set;
+		maintenance = settings.maintenance;
 		staffKey = "";
 		modules = await api<ModuleRow[]>("/api/admin/modules");
 		exceptions = await api<ExceptionRow[]>("/api/admin/exceptions");
@@ -89,6 +96,75 @@
 			notice = "Video folder saved.";
 		} catch (err) {
 			error = err instanceof Error ? err.message : "Could not save the folder";
+		}
+	}
+
+	async function setMaintenance(enabled: boolean) {
+		error = "";
+		try {
+			const saved = await api<{ maintenance: boolean }>("/api/admin/maintenance", {
+				method: "POST",
+				body: JSON.stringify({ enabled }),
+			});
+			maintenance = saved.maintenance;
+			notice = saved.maintenance ? "Maintenance mode is on." : "Maintenance mode is off.";
+			if (!saved.maintenance) {
+				updateLog = "";
+				countdown = 0;
+			}
+		} catch (err) {
+			error = err instanceof Error ? err.message : "Could not change maintenance mode";
+		}
+	}
+
+	async function runUpdate() {
+		error = "";
+		notice = "";
+		updateLog = "";
+		countdown = 0;
+		updating = true;
+		try {
+			const result = await api<{
+				success: boolean;
+				output: string;
+				restarting: boolean;
+				message: string;
+			}>("/api/admin/update", {
+				method: "POST",
+				body: JSON.stringify({ force: forceBuild }),
+			});
+			updateLog = result.output || "";
+			if (result.success && result.restarting) {
+				notice = result.message;
+				await countdownThenReload();
+			} else {
+				error = result.message || "Update failed";
+			}
+		} catch (err) {
+			error = err instanceof Error ? err.message : "Update failed";
+		} finally {
+			updating = false;
+		}
+	}
+
+	async function countdownThenReload() {
+		for (let left = 5; left > 0; left -= 1) {
+			countdown = left;
+			await new Promise((resolve) => setTimeout(resolve, 1000));
+		}
+		countdown = 0;
+		notice = "Waiting for the server…";
+		for (;;) {
+			try {
+				const res = await fetch("/api/health");
+				if (res.ok) {
+					window.location.reload();
+					return;
+				}
+			} catch {
+				// The process is down until the unit or wrapper starts it again.
+			}
+			await new Promise((resolve) => setTimeout(resolve, 1000));
 		}
 	}
 
@@ -274,6 +350,43 @@
 		{/if}
 		<button type="submit" class="mt-3 bg-ink px-3 py-2 text-paper">Save Staff API</button>
 	</form>
+
+	<section class="mt-4 rounded-md bg-paper p-4 text-ink">
+		<h2 class="text-lg font-semibold">Maintenance</h2>
+		<label class="mt-3 flex items-center gap-2 text-sm font-semibold" for="maintenance">
+			<input
+				id="maintenance"
+				type="checkbox"
+				checked={maintenance}
+				disabled={updating}
+				onchange={() => void setMaintenance(!maintenance)}
+			/>
+			Maintenance mode
+		</label>
+		{#if maintenance}
+			<label class="mt-3 flex items-center gap-2 text-sm" for="force-build">
+				<input id="force-build" type="checkbox" bind:checked={forceBuild} disabled={updating} />
+				Force npm install and cargo build
+			</label>
+			<button
+				type="button"
+				class="mt-3 bg-ink px-3 py-2 text-paper disabled:opacity-60"
+				onclick={() => void runUpdate()}
+				disabled={updating}
+			>
+				{updating ? "Running…" : "Pull, Build & Restart"}
+			</button>
+			{#if updating}
+				<p class="mt-3 text-sm">Running. The log appears here when the update finishes.</p>
+			{/if}
+			{#if countdown > 0}
+				<p class="mt-3 text-sm">Reloading in {countdown}s.</p>
+			{/if}
+			{#if updateLog}
+				<pre class="mt-3 max-h-80 overflow-auto whitespace-pre-wrap border border-line bg-floor p-3 text-xs text-paper">{updateLog}</pre>
+			{/if}
+		{/if}
+	</section>
 
 	<h2 class="mt-8 text-xl font-semibold">Exceptions</h2>
 	{#if exceptions.length === 0}

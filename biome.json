@@ -16,6 +16,7 @@
 			"!.svelte-kit",
 			"!server",
 			"!Caddyfile",
+			"!deploy",
 			"!**/*.pdf",
 			"!**/*.sql"
 		]

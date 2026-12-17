@@ -16,7 +16,8 @@ pub fn admin_credentials_ok(username: &str, password: &str) -> bool {
 pub fn issue_token(secret: &str, ttl_secs: i64) -> String {
     let exp = chrono::Utc::now().timestamp() + ttl_secs;
     let exp_str = exp.to_string();
-    let mut mac = HmacSha256::new_from_slice(secret.as_bytes()).expect("hmac accepts any key length");
+    let mut mac =
+        HmacSha256::new_from_slice(secret.as_bytes()).expect("hmac accepts any key length");
     mac.update(exp_str.as_bytes());
     let sig = hex::encode(mac.finalize().into_bytes());
     format!("{exp_str}.{sig}")

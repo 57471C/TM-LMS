@@ -54,10 +54,18 @@ pub async fn stream_response(
         return (StatusCode::BAD_REQUEST, "Invalid video name").into_response();
     }
     let Ok(base_canon) = base.canonicalize() else {
-        return (StatusCode::SERVICE_UNAVAILABLE, "Video folder is not available").into_response();
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Video folder is not available",
+        )
+            .into_response();
     };
     if !base_canon.is_dir() {
-        return (StatusCode::SERVICE_UNAVAILABLE, "Video folder is not available").into_response();
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Video folder is not available",
+        )
+            .into_response();
     }
     let joined = base_canon.join(filename);
     if !joined.exists() {
@@ -108,7 +116,10 @@ pub async fn stream_response(
     let mut response = Response::new(body);
     *response.status_mut() = status;
     let headers = response.headers_mut();
-    headers.insert(header::ACCEPT_RANGES, header::HeaderValue::from_static("bytes"));
+    headers.insert(
+        header::ACCEPT_RANGES,
+        header::HeaderValue::from_static("bytes"),
+    );
     headers.insert(
         header::CONTENT_TYPE,
         header::HeaderValue::from_static("video/mp4"),
@@ -130,7 +141,10 @@ fn unsatisfiable(total: u64) -> Response {
     let mut response = Response::new(Body::empty());
     *response.status_mut() = StatusCode::RANGE_NOT_SATISFIABLE;
     let headers = response.headers_mut();
-    headers.insert(header::ACCEPT_RANGES, header::HeaderValue::from_static("bytes"));
+    headers.insert(
+        header::ACCEPT_RANGES,
+        header::HeaderValue::from_static("bytes"),
+    );
     headers.insert(
         header::CONTENT_RANGE,
         header::HeaderValue::from_str(&format!("bytes */{total}")).unwrap(),

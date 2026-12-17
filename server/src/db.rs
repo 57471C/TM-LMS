@@ -18,7 +18,8 @@ pub struct Db {
 
 impl Db {
     pub async fn connect(database_url: &str) -> anyhow::Result<Self> {
-        let pg_config = tokio_postgres::Config::from_str(database_url).context("parse DATABASE_URL")?;
+        let pg_config =
+            tokio_postgres::Config::from_str(database_url).context("parse DATABASE_URL")?;
         let manager = Manager::from_config(
             pg_config,
             tokio_postgres::NoTls,
@@ -57,7 +58,12 @@ impl Db {
         }))
     }
 
-    pub async fn upsert_employee(&self, staff_id: &str, name: &str, work_area: &str) -> anyhow::Result<()> {
+    pub async fn upsert_employee(
+        &self,
+        staff_id: &str,
+        name: &str,
+        work_area: &str,
+    ) -> anyhow::Result<()> {
         let client = self.pool.get().await?;
         client
             .execute(
@@ -71,7 +77,10 @@ impl Db {
         Ok(())
     }
 
-    pub async fn completions_for_staff(&self, staff_id: &str) -> anyhow::Result<Vec<CompletionSummary>> {
+    pub async fn completions_for_staff(
+        &self,
+        staff_id: &str,
+    ) -> anyhow::Result<Vec<CompletionSummary>> {
         let client = self.pool.get().await?;
         let rows = client
             .query(
@@ -136,7 +145,10 @@ impl Db {
         Ok(rows.into_iter().map(|row| row.get("work_area")).collect())
     }
 
-    pub async fn module_detail(&self, id: Uuid) -> anyhow::Result<Option<(Module, Vec<SegmentFull>)>> {
+    pub async fn module_detail(
+        &self,
+        id: Uuid,
+    ) -> anyhow::Result<Option<(Module, Vec<SegmentFull>)>> {
         let client = self.pool.get().await?;
         let Some(row) = client
             .query_opt(
@@ -195,7 +207,11 @@ impl Db {
         Ok(Some((module, segments)))
     }
 
-    pub async fn get_progress(&self, staff_id: &str, module_id: Uuid) -> anyhow::Result<Option<Progress>> {
+    pub async fn get_progress(
+        &self,
+        staff_id: &str,
+        module_id: Uuid,
+    ) -> anyhow::Result<Option<Progress>> {
         let client = self.pool.get().await?;
         let row = client
             .query_opt(
@@ -207,7 +223,11 @@ impl Db {
         Ok(row.as_ref().map(progress_from))
     }
 
-    pub async fn ensure_progress(&self, staff_id: &str, module_id: Uuid) -> anyhow::Result<Progress> {
+    pub async fn ensure_progress(
+        &self,
+        staff_id: &str,
+        module_id: Uuid,
+    ) -> anyhow::Result<Progress> {
         let client = self.pool.get().await?;
         client
             .execute(
@@ -251,7 +271,12 @@ impl Db {
         Ok(progress_from(&row))
     }
 
-    pub async fn save_position(&self, staff_id: &str, module_id: Uuid, position_seconds: f64) -> anyhow::Result<()> {
+    pub async fn save_position(
+        &self,
+        staff_id: &str,
+        module_id: Uuid,
+        position_seconds: f64,
+    ) -> anyhow::Result<()> {
         let client = self.pool.get().await?;
         client
             .execute(
@@ -286,7 +311,12 @@ impl Db {
         Ok(())
     }
 
-    pub async fn attempt_count(&self, staff_id: &str, segment_id: Uuid, cycle: i32) -> anyhow::Result<i32> {
+    pub async fn attempt_count(
+        &self,
+        staff_id: &str,
+        segment_id: Uuid,
+        cycle: i32,
+    ) -> anyhow::Result<i32> {
         let client = self.pool.get().await?;
         let row = client
             .query_one(
@@ -314,7 +344,15 @@ impl Db {
                 "INSERT INTO quiz_attempts
                     (id, staff_id, segment_id, cycle, attempt_number, passed, answers)
                  VALUES ($1, $2, $3, $4, $5, $6, $7)",
-                &[&id, &staff_id, &segment_id, &cycle, &attempt_number, &passed, answers],
+                &[
+                    &id,
+                    &staff_id,
+                    &segment_id,
+                    &cycle,
+                    &attempt_number,
+                    &passed,
+                    answers,
+                ],
             )
             .await?;
         Ok(())
@@ -361,7 +399,10 @@ impl Db {
         Ok(row.get("yes"))
     }
 
-    pub async fn insert_completion(&self, draft: &NewCompletion) -> anyhow::Result<CompletionRecord> {
+    pub async fn insert_completion(
+        &self,
+        draft: &NewCompletion,
+    ) -> anyhow::Result<CompletionRecord> {
         let client = self.pool.get().await?;
         let id = Uuid::new_v4();
         let row = client
@@ -408,12 +449,20 @@ impl Db {
     pub async fn set_swp_status(&self, id: Uuid, status: &str) -> anyhow::Result<()> {
         let client = self.pool.get().await?;
         client
-            .execute("UPDATE completions SET swp_status = $2 WHERE id = $1", &[&id, &status])
+            .execute(
+                "UPDATE completions SET swp_status = $2 WHERE id = $1",
+                &[&id, &status],
+            )
             .await?;
         Ok(())
     }
 
-    pub async fn set_filehold_status(&self, id: Uuid, status: &str, filehold_id: Option<&str>) -> anyhow::Result<()> {
+    pub async fn set_filehold_status(
+        &self,
+        id: Uuid,
+        status: &str,
+        filehold_id: Option<&str>,
+    ) -> anyhow::Result<()> {
         let client = self.pool.get().await?;
         let filehold_id = filehold_id.map(|value| value.to_string());
         client
@@ -493,7 +542,8 @@ impl Db {
             ],
         )
         .await?;
-        tx.execute("DELETE FROM segments WHERE module_id = $1", &[&id]).await?;
+        tx.execute("DELETE FROM segments WHERE module_id = $1", &[&id])
+            .await?;
         for (position, segment) in draft.segments.iter().enumerate() {
             let segment_id = Uuid::new_v4();
             let position = i32::try_from(position).unwrap_or(i32::MAX);
@@ -513,7 +563,14 @@ impl Db {
             for (qpos, question) in segment.questions.iter().enumerate() {
                 let qid = Uuid::new_v4();
                 let qpos = i32::try_from(qpos).unwrap_or(i32::MAX);
-                let choices = Value::Array(question.choices.iter().cloned().map(Value::String).collect());
+                let choices = Value::Array(
+                    question
+                        .choices
+                        .iter()
+                        .cloned()
+                        .map(Value::String)
+                        .collect(),
+                );
                 tx.execute(
                     "INSERT INTO questions (id, segment_id, position, prompt, choices, correct_index)
                      VALUES ($1, $2, $3, $4, $5, $6)",
@@ -536,7 +593,10 @@ impl Db {
     pub async fn set_visible(&self, id: Uuid, visible: bool) -> anyhow::Result<bool> {
         let client = self.pool.get().await?;
         let n = client
-            .execute("UPDATE modules SET visible = $2 WHERE id = $1", &[&id, &visible])
+            .execute(
+                "UPDATE modules SET visible = $2 WHERE id = $1",
+                &[&id, &visible],
+            )
             .await?;
         Ok(n > 0)
     }
@@ -602,7 +662,10 @@ impl Db {
     pub async fn touch_exception(&self, id: Uuid, message: &str) -> anyhow::Result<()> {
         let client = self.pool.get().await?;
         client
-            .execute("UPDATE exceptions SET message = $2 WHERE id = $1", &[&id, &message])
+            .execute(
+                "UPDATE exceptions SET message = $2 WHERE id = $1",
+                &[&id, &message],
+            )
             .await?;
         Ok(())
     }
@@ -613,7 +676,10 @@ impl Db {
             .execute("DELETE FROM exceptions WHERE staff_id = $1", &[&staff_id])
             .await?;
         client
-            .execute("DELETE FROM quiz_attempts WHERE staff_id = $1", &[&staff_id])
+            .execute(
+                "DELETE FROM quiz_attempts WHERE staff_id = $1",
+                &[&staff_id],
+            )
             .await?;
         client
             .execute("DELETE FROM completions WHERE staff_id = $1", &[&staff_id])
@@ -654,9 +720,12 @@ async fn apply_migrations(client: &mut deadpool_postgres::Client) -> anyhow::Res
         if existing.is_some() {
             continue;
         }
-        let sql = std::fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))?;
+        let sql =
+            std::fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))?;
         let tx = client.transaction().await?;
-        tx.batch_execute(&sql).await.with_context(|| format!("apply {name}"))?;
+        tx.batch_execute(&sql)
+            .await
+            .with_context(|| format!("apply {name}"))?;
         tx.execute("INSERT INTO schema_migrations (name) VALUES ($1)", &[&name])
             .await?;
         tx.commit().await?;
@@ -669,7 +738,10 @@ fn module_list_item(row: Row) -> ModuleListItem {
     let segment_results: Value = row.get("segment_results");
     let segment_count: i32 = row.get("segment_count");
     let has_progress: bool = row.get("has_progress");
-    let resolved = segment_results.as_object().map(|map| map.len()).unwrap_or(0) as i32;
+    let resolved = segment_results
+        .as_object()
+        .map(|map| map.len())
+        .unwrap_or(0) as i32;
     ModuleListItem {
         id: row.get("id"),
         doc_id: row.get("doc_id"),

@@ -54,7 +54,8 @@ impl Integrations {
             filehold_user: nonempty("FILEHOLD_USERNAME"),
             filehold_password: nonempty("FILEHOLD_PASSWORD"),
             filehold_schema: nonempty("FILEHOLD_SCHEMA").unwrap_or_else(|| "HR-WHS".to_string()),
-            filehold_upload_path: nonempty("FILEHOLD_UPLOAD_PATH").unwrap_or_else(|| "/documents".to_string()),
+            filehold_upload_path: nonempty("FILEHOLD_UPLOAD_PATH")
+                .unwrap_or_else(|| "/documents".to_string()),
         }
     }
 
@@ -192,7 +193,9 @@ impl Integrations {
             .multipart(form)
             .send()
             .await
-            .map_err(|err| IntegrationError::Unavailable(format!("FileHold upload failed: {err}")))?;
+            .map_err(|err| {
+                IntegrationError::Unavailable(format!("FileHold upload failed: {err}"))
+            })?;
         let status = response.status();
         let text = response.text().await.unwrap_or_default();
         if !status.is_success() {
@@ -296,10 +299,9 @@ pub fn check_endpoint(value: &str) -> Result<String, IntegrationError> {
     let text = value.trim();
     let ok = !text.is_empty()
         && text.len() <= 80
-        && text
-            .chars()
-            .enumerate()
-            .all(|(index, ch)| ch.is_ascii_alphanumeric() || ((ch == '_' || ch == '-') && index > 0));
+        && text.chars().enumerate().all(|(index, ch)| {
+            ch.is_ascii_alphanumeric() || ((ch == '_' || ch == '-') && index > 0)
+        });
     if !ok {
         return Err(IntegrationError::Rejected(
             "Endpoint must be a name like ListEmployeeDetail".into(),
@@ -375,7 +377,15 @@ fn session_guid(text: &str) -> Option<String> {
         return Some(trimmed.to_string());
     }
     let json: Value = serde_json::from_str(text).ok()?;
-    for key in ["sessionId", "session_id", "guid", "token", "id", "data", "result"] {
+    for key in [
+        "sessionId",
+        "session_id",
+        "guid",
+        "token",
+        "id",
+        "data",
+        "result",
+    ] {
         if let Some(value) = json.get(key).and_then(Value::as_str) {
             if !value.is_empty() {
                 return Some(value.to_string());
@@ -397,16 +407,20 @@ fn session_guid(text: &str) -> Option<String> {
 }
 
 fn looks_like_guid(value: &str) -> bool {
-    let hexish = value.len() >= 32
-        && value
-            .chars()
-            .all(|c| c.is_ascii_hexdigit() || c == '-');
-    hexish && value.chars().any(|c| c == '-') || (value.len() >= 32 && value.chars().all(|c| c.is_ascii_hexdigit()))
+    let hexish = value.len() >= 32 && value.chars().all(|c| c.is_ascii_hexdigit() || c == '-');
+    hexish && value.chars().any(|c| c == '-')
+        || (value.len() >= 32 && value.chars().all(|c| c.is_ascii_hexdigit()))
 }
 
 fn document_id_from(text: &str) -> Option<String> {
     let json: Value = serde_json::from_str(text).ok()?;
-    for key in ["documentId", "DocumentId", "id", "metadataVersionId", "documentVersionId"] {
+    for key in [
+        "documentId",
+        "DocumentId",
+        "id",
+        "metadataVersionId",
+        "documentVersionId",
+    ] {
         if let Some(value) = json.get(key) {
             if let Some(text) = value.as_str() {
                 if !text.is_empty() {

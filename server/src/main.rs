@@ -24,9 +24,8 @@ async fn run() -> anyhow::Result<()> {
         )
         .init();
 
-    let database_url = std::env::var("DATABASE_URL").unwrap_or_else(|_| {
-        "postgresql://tm_lms@127.0.0.1:5433/tm_lms".to_string()
-    });
+    let database_url = std::env::var("DATABASE_URL")
+        .unwrap_or_else(|_| "postgresql://tm_lms@127.0.0.1:5433/tm_lms".to_string());
     let db = Db::connect(&database_url).await?;
     db.migrate().await?;
 

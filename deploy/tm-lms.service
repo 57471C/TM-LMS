@@ -1,0 +1,17 @@
+[Unit]
+Description=TM-LMS
+After=network.target
+
+[Service]
+Type=simple
+User=terry
+Group=terry
+WorkingDirectory=/home/terry/TM-LMS
+EnvironmentFile=/home/terry/TM-LMS/.env
+Environment=PATH=/home/terry/.cargo/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/home/terry/TM-LMS/deploy/tm-lms-run.sh
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

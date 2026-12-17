@@ -19,6 +19,7 @@ use crate::integrations::{
     DEFAULT_STAFF_API_BASE, DEFAULT_STAFF_ENDPOINT,
 };
 use crate::models::*;
+use crate::update::{self, UpdateReport};
 use crate::video;
 
 const ATTEMPTS_ALLOWED: i32 = 2;
@@ -50,6 +51,8 @@ pub fn app(state: AppState) -> Router {
         .route("/api/admin/modules/{id}", get(admin_module))
         .route("/api/admin/modules/{id}/visible", post(set_module_visible))
         .route("/api/admin/settings", get(get_settings).put(put_settings))
+        .route("/api/admin/maintenance", post(set_maintenance))
+        .route("/api/admin/update", post(admin_update))
         .route("/videos/{file}", get(stream_video).head(stream_video))
         .layer(DefaultBodyLimit::max(16 * 1024 * 1024))
         .layer(TraceLayer::new_for_http())
@@ -96,8 +99,15 @@ fn is_unique(err: &anyhow::Error) -> bool {
     })
 }
 
-async fn health() -> Json<Value> {
-    Json(json!({ "ok": true }))
+async fn health(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
+    Ok(Json(json!({
+        "ok": true,
+        "maintenance": maintenance_on(&state).await?,
+    })))
+}
+
+async fn maintenance_on(state: &AppState) -> Result<bool, ApiError> {
+    Ok(state.db.get_setting("maintenance_mode").await?.as_deref() == Some("1"))
 }
 
 #[derive(Deserialize)]
@@ -207,7 +217,11 @@ async fn list_modules(
         .get_employee(&staff_id)
         .await?
         .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Unknown StaffID"))?;
-    let filter = query.work_area.as_deref().map(str::trim).filter(|value| !value.is_empty() && *value != "all");
+    let filter = query
+        .work_area
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty() && *value != "all");
     let modules = state
         .db
         .list_modules(&employee.staff_id, &employee.work_area, filter)
@@ -316,7 +330,9 @@ async fn start_module(
         let existing = state.db.get_progress(&staff_id, id).await?;
         let finished = existing
             .as_ref()
-            .map(|progress| resolved_count(&progress.segment_results) >= segments.len() && !segments.is_empty())
+            .map(|progress| {
+                resolved_count(&progress.segment_results) >= segments.len() && !segments.is_empty()
+            })
             .unwrap_or(false);
         let has_completion = state.db.has_completion(&staff_id, id).await?;
         if !finished && !has_completion {
@@ -330,7 +346,13 @@ async fn start_module(
         state.db.ensure_progress(&staff_id, id).await?
     };
     let has_completion = state.db.has_completion(&staff_id, id).await?;
-    Ok(Json(play_state(module, segments, progress, has_completion, admin)))
+    Ok(Json(play_state(
+        module,
+        segments,
+        progress,
+        has_completion,
+        admin,
+    )))
 }
 
 fn play_state(
@@ -428,21 +450,30 @@ async fn answer_gate(
         .find(|segment| segment.id == body.segment_id)
         .ok_or_else(|| ApiError::bad("Unknown gate"))?;
     if segment.position != progress.unlocked_segment {
-        return Err(ApiError::new(StatusCode::CONFLICT, "That gate is not active"));
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "That gate is not active",
+        ));
     }
     if progress
         .segment_results
         .get(segment.position.to_string())
         .is_some()
     {
-        return Err(ApiError::new(StatusCode::CONFLICT, "That gate is already decided"));
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "That gate is already decided",
+        ));
     }
     let used = state
         .db
         .attempt_count(&staff_id, segment.id, progress.cycle)
         .await?;
     if used >= ATTEMPTS_ALLOWED {
-        return Err(ApiError::new(StatusCode::CONFLICT, "No tries left for this gate"));
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "No tries left for this gate",
+        ));
     }
     let mut passed = true;
     let mut stored = Vec::new();
@@ -715,7 +746,9 @@ fn decode_payload(input: &str) -> Result<Vec<u8>, ApiError> {
     let data = input.split_once(',').map(|(_, rest)| rest).unwrap_or(input);
     base64::engine::general_purpose::STANDARD
         .decode(data.trim())
-        .or_else(|_| base64::engine::general_purpose::STANDARD.decode(data.trim().replace('\n', "")))
+        .or_else(|_| {
+            base64::engine::general_purpose::STANDARD.decode(data.trim().replace('\n', ""))
+        })
         .map_err(|_| ApiError::bad("Could not read the attached file"))
 }
 
@@ -814,7 +847,11 @@ async fn complete_module(
         "CompletedAt": completed,
     });
     let filename = format!("{}-{}.pdf", module.doc_id, staff_id);
-    match state.integrations.upload_pdf(&filename, &pdf, &metadata).await {
+    match state
+        .integrations
+        .upload_pdf(&filename, &pdf, &metadata)
+        .await
+    {
         Ok(id) => {
             filehold_status = "ok".to_string();
             filehold_id = Some(id);
@@ -871,11 +908,7 @@ async fn admin_login(State(state): State<AppState>, Json(body): Json<LoginBody>)
     }
     let token = auth::issue_token(&state.session_secret, 60 * 60 * 12);
     let cookie = auth::set_cookie_header(&token, 60 * 60 * 12);
-    (
-        [(header::SET_COOKIE, cookie)],
-        Json(json!({ "ok": true })),
-    )
-        .into_response()
+    ([(header::SET_COOKIE, cookie)], Json(json!({ "ok": true }))).into_response()
 }
 
 async fn admin_logout() -> Response {
@@ -890,11 +923,17 @@ fn require_admin(headers: &HeaderMap, secret: &str) -> Result<(), ApiError> {
     if auth::is_admin(headers, secret) {
         Ok(())
     } else {
-        Err(ApiError::new(StatusCode::UNAUTHORIZED, "Admin login required"))
+        Err(ApiError::new(
+            StatusCode::UNAUTHORIZED,
+            "Admin login required",
+        ))
     }
 }
 
-async fn admin_me(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<Value>, ApiError> {
+async fn admin_me(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
     require_admin(&headers, &state.session_secret)?;
     Ok(Json(json!({ "ok": true })))
 }
@@ -930,18 +969,16 @@ async fn retry_exception(
         .await?
         .ok_or_else(|| ApiError::bad("Completion record is missing"))?;
     let result = match exception.kind.as_str() {
-        "swp_update" => {
-            state
-                .integrations
-                .update_completion(
-                    &completion.staff_id,
-                    &completion.doc_id,
-                    &completion.completed_at.to_rfc3339(),
-                    "Completed",
-                )
-                .await
-                .map(|_| None)
-        }
+        "swp_update" => state
+            .integrations
+            .update_completion(
+                &completion.staff_id,
+                &completion.doc_id,
+                &completion.completed_at.to_rfc3339(),
+                "Completed",
+            )
+            .await
+            .map(|_| None),
         "filehold_upload" => {
             let metadata = json!({
                 "DocumentSchema": "HR-WHS",
@@ -1118,7 +1155,9 @@ fn draft_from(body: ModuleBody) -> Result<ModuleDraft, ApiError> {
                 .filter(|choice| !choice.is_empty())
                 .collect();
             if prompt.is_empty() || choices.len() < 2 {
-                return Err(ApiError::bad("Each question needs a prompt and at least two choices"));
+                return Err(ApiError::bad(
+                    "Each question needs a prompt and at least two choices",
+                ));
             }
             if question.correct_index < 0 || question.correct_index as usize >= choices.len() {
                 return Err(ApiError::bad("Correct choice is out of range"));
@@ -1136,7 +1175,11 @@ fn draft_from(body: ModuleBody) -> Result<ModuleDraft, ApiError> {
             questions,
         });
     }
-    segments.sort_by(|a, b| a.start_seconds.partial_cmp(&b.start_seconds).unwrap_or(std::cmp::Ordering::Equal));
+    segments.sort_by(|a, b| {
+        a.start_seconds
+            .partial_cmp(&b.start_seconds)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
     let work_area = body
         .work_area
         .map(|value| value.trim().to_string())
@@ -1187,7 +1230,53 @@ async fn set_module_visible(
     Ok(Json(json!({ "ok": true })))
 }
 
-async fn get_settings(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<Value>, ApiError> {
+#[derive(Deserialize)]
+struct MaintenanceBody {
+    enabled: bool,
+}
+
+async fn set_maintenance(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<MaintenanceBody>,
+) -> Result<Json<Value>, ApiError> {
+    require_admin(&headers, &state.session_secret)?;
+    state
+        .db
+        .set_setting("maintenance_mode", if body.enabled { "1" } else { "0" })
+        .await?;
+    Ok(Json(
+        json!({ "success": true, "maintenance": body.enabled }),
+    ))
+}
+
+#[derive(Deserialize)]
+struct UpdateBody {
+    force: Option<bool>,
+}
+
+async fn admin_update(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<UpdateBody>,
+) -> Result<Json<UpdateReport>, ApiError> {
+    require_admin(&headers, &state.session_secret)?;
+    if !maintenance_on(&state).await? {
+        return Err(ApiError::bad(
+            "Maintenance mode must be active before running an update.",
+        ));
+    }
+    let report = update::run_update(body.force.unwrap_or(false)).await;
+    if report.restarting {
+        tokio::spawn(update::signal_restart());
+    }
+    Ok(Json(report))
+}
+
+async fn get_settings(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
     require_admin(&headers, &state.session_secret)?;
     Ok(Json(public_settings(&state).await?))
 }
@@ -1223,7 +1312,10 @@ async fn put_settings(
             .write()
             .unwrap_or_else(|err| err.into_inner()) = PathBuf::from(path);
     }
-    if body.staff_api_base.is_some() || body.staff_api_endpoint.is_some() || body.staff_api_key.is_some() {
+    if body.staff_api_base.is_some()
+        || body.staff_api_endpoint.is_some()
+        || body.staff_api_key.is_some()
+    {
         save_staff_api(&state, &body).await?;
     }
     Ok(Json(public_settings(&state).await?))
@@ -1253,11 +1345,13 @@ async fn public_settings(state: &AppState) -> Result<Value, ApiError> {
         .get_setting("staff_api_key")
         .await?
         .is_some_and(|value| !value.is_empty());
+    let maintenance = maintenance_on(state).await?;
     Ok(json!({
         "video_base_path": path,
         "staff_api_base": base,
         "staff_api_endpoint": endpoint,
         "staff_api_key_set": key_set,
+        "maintenance": maintenance,
     }))
 }
 
@@ -1287,7 +1381,10 @@ async fn save_staff_api(state: &AppState, body: &SettingsBody) -> Result<(), Api
         return Err(ApiError::bad("Keep the API key in the key field"));
     }
     state.db.set_setting("staff_api_base", &base).await?;
-    state.db.set_setting("staff_api_endpoint", &endpoint).await?;
+    state
+        .db
+        .set_setting("staff_api_endpoint", &endpoint)
+        .await?;
     if !key.is_empty() {
         state.db.set_setting("staff_api_key", &key).await?;
     }

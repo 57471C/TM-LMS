@@ -45,7 +45,13 @@ async fn state() -> AppState {
     }
 }
 
-async fn call(router: &axum::Router, method: &str, uri: &str, body: Option<Value>, cookie: Option<&str>) -> (StatusCode, String, Value) {
+async fn call(
+    router: &axum::Router,
+    method: &str,
+    uri: &str,
+    body: Option<Value>,
+    cookie: Option<&str>,
+) -> (StatusCode, String, Value) {
     let mut builder = Request::builder().method(method).uri(uri);
     if let Some(cookie) = cookie {
         builder = builder.header("cookie", cookie);
@@ -79,29 +85,64 @@ async fn call(router: &axum::Router, method: &str, uri: &str, body: Option<Value
 async fn staff_modules_gates_and_admin_seek() {
     let app = app(state().await);
 
-    let (status, _, jane) = call(&app, "POST", "/api/staff/validate", Some(json!({"staff_id": "1001"})), None).await;
+    let (status, _, jane) = call(
+        &app,
+        "POST",
+        "/api/staff/validate",
+        Some(json!({"staff_id": "1001"})),
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(jane["name"], "Jane Carter");
     assert_eq!(jane["work_area"], "Workshop");
 
-    let (status, _, _) = call(&app, "POST", "/api/staff/validate", Some(json!({"staff_id": "9999"})), None).await;
+    let (status, _, _) = call(
+        &app,
+        "POST",
+        "/api/staff/validate",
+        Some(json!({"staff_id": "9999"})),
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 
     let (status, _, workshop) = call(&app, "GET", "/api/modules?staff_id=1001", None, None).await;
     assert_eq!(status, StatusCode::OK);
-    let docs: Vec<&str> = workshop["modules"].as_array().unwrap().iter().map(|m| m["doc_id"].as_str().unwrap()).collect();
+    let docs: Vec<&str> = workshop["modules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["doc_id"].as_str().unwrap())
+        .collect();
     assert!(docs.contains(&"SWP-1001"));
     assert!(docs.contains(&"SWP-1002"));
     assert!(!docs.contains(&"SWP-1003"));
 
     let (status, _, warehouse) = call(&app, "GET", "/api/modules?staff_id=1002", None, None).await;
     assert_eq!(status, StatusCode::OK);
-    let docs: Vec<&str> = warehouse["modules"].as_array().unwrap().iter().map(|m| m["doc_id"].as_str().unwrap()).collect();
+    let docs: Vec<&str> = warehouse["modules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["doc_id"].as_str().unwrap())
+        .collect();
     assert_eq!(docs, vec!["SWP-1002"]);
 
-    let (status, _, filtered) = call(&app, "GET", "/api/modules?staff_id=1001&work_area=Workshop", None, None).await;
+    let (status, _, filtered) = call(
+        &app,
+        "GET",
+        "/api/modules?staff_id=1001&work_area=Workshop",
+        None,
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
-    assert!(filtered["modules"].as_array().unwrap().iter().all(|m| m["doc_id"] == "SWP-1001"));
+    assert!(filtered["modules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|m| m["doc_id"] == "SWP-1001"));
 
     let (status, _, _) = call(
         &app,
@@ -137,14 +178,28 @@ async fn staff_modules_gates_and_admin_seek() {
             {"question_id": first["questions"][1]["id"], "choice_index": 2}
         ]
     });
-    let (status, _, attempt) = call(&app, "POST", &format!("/api/modules/{HANDLING}/answer"), Some(wrong.clone()), None).await;
+    let (status, _, attempt) = call(
+        &app,
+        "POST",
+        &format!("/api/modules/{HANDLING}/answer"),
+        Some(wrong.clone()),
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(attempt["action"], "restart");
     assert_eq!(attempt["attempt_number"], 1);
     assert_eq!(attempt["unlocked_segment"], 0);
     assert!(attempt["segment_result"].is_null());
 
-    let (status, _, attempt) = call(&app, "POST", &format!("/api/modules/{HANDLING}/answer"), Some(wrong), None).await;
+    let (status, _, attempt) = call(
+        &app,
+        "POST",
+        &format!("/api/modules/{HANDLING}/answer"),
+        Some(wrong),
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(attempt["action"], "continue");
     assert_eq!(attempt["segment_result"], "cross");
@@ -181,12 +236,26 @@ async fn staff_modules_gates_and_admin_seek() {
         "segment_id": second["id"],
         "answers": [{"question_id": second["questions"][0]["id"], "choice_index": 0}]
     });
-    let (status, _, attempt) = call(&app, "POST", &format!("/api/modules/{HANDLING}/answer"), Some(right), None).await;
+    let (status, _, attempt) = call(
+        &app,
+        "POST",
+        &format!("/api/modules/{HANDLING}/answer"),
+        Some(right),
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(attempt["segment_result"], "tick");
     assert_eq!(attempt["unlocked_segment"], 2);
 
-    let (status, _, review) = call(&app, "GET", &format!("/api/modules/{HANDLING}/review?staff_id=1003"), None, None).await;
+    let (status, _, review) = call(
+        &app,
+        "GET",
+        &format!("/api/modules/{HANDLING}/review?staff_id=1003"),
+        None,
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(review["segments"][0]["result"], "cross");
     assert_eq!(review["segments"][1]["result"], "tick");
@@ -230,13 +299,32 @@ async fn staff_modules_gates_and_admin_seek() {
 
     let (status, _, list) = call(&app, "GET", "/api/modules?staff_id=1003", None, None).await;
     assert_eq!(status, StatusCode::OK);
-    let handling = list["modules"].as_array().unwrap().iter().find(|m| m["doc_id"] == "SWP-1001").unwrap();
+    let handling = list["modules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["doc_id"] == "SWP-1001")
+        .unwrap();
     assert!(handling["last_completed_at"].is_string());
     assert_eq!(handling["in_progress"], false);
 
-    let (status, _, _) = call(&app, "POST", "/api/admin/login", Some(json!({"username": "nope", "password": "nope"})), None).await;
+    let (status, _, _) = call(
+        &app,
+        "POST",
+        "/api/admin/login",
+        Some(json!({"username": "nope", "password": "nope"})),
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
-    let (status, cookie, _) = call(&app, "POST", "/api/admin/login", Some(json!({"username": "admin", "password": "admin"})), None).await;
+    let (status, cookie, _) = call(
+        &app,
+        "POST",
+        "/api/admin/login",
+        Some(json!({"username": "admin", "password": "admin"})),
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
     let cookie = cookie.split(';').next().unwrap().to_string();
 
@@ -282,4 +370,86 @@ async fn staff_modules_gates_and_admin_seek() {
     .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(hidden["can_seek"], true);
+}
+
+#[tokio::test]
+async fn update_requires_maintenance_mode() {
+    let state = state().await;
+    state.db.set_setting("maintenance_mode", "0").await.unwrap();
+    let app = app(state);
+
+    let (status, _, health) = call(&app, "GET", "/api/health", None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(health["ok"], true);
+    assert_eq!(health["maintenance"], false);
+
+    let (status, _, _) = call(&app, "POST", "/api/admin/update", Some(json!({})), None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, _, _) = call(
+        &app,
+        "POST",
+        "/api/admin/maintenance",
+        Some(json!({"enabled": true})),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    let (status, cookie, _) = call(
+        &app,
+        "POST",
+        "/api/admin/login",
+        Some(json!({"username": "admin", "password": "admin"})),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let cookie = cookie.split(';').next().unwrap().to_string();
+
+    let (status, _, denied) = call(
+        &app,
+        "POST",
+        "/api/admin/update",
+        Some(json!({"force": true})),
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(denied["error"]
+        .as_str()
+        .unwrap()
+        .contains("Maintenance mode"));
+
+    let (status, _, on) = call(
+        &app,
+        "POST",
+        "/api/admin/maintenance",
+        Some(json!({"enabled": true})),
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(on["maintenance"], true);
+    let (status, _, health) = call(&app, "GET", "/api/health", None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(health["maintenance"], true);
+    let (status, _, settings) = call(&app, "GET", "/api/admin/settings", None, Some(&cookie)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(settings["maintenance"], true);
+
+    // Do not call /api/admin/update while the flag is on. That runs git pull.
+
+    let (status, _, off) = call(
+        &app,
+        "POST",
+        "/api/admin/maintenance",
+        Some(json!({"enabled": false})),
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(off["maintenance"], false);
+    let (status, _, health) = call(&app, "GET", "/api/health", None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(health["maintenance"], false);
 }

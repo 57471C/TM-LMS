@@ -36,3 +36,6 @@ videos/
 
 # Dev Postgres cluster (user-owned, not the system service)
 .pgdata/
+
+# Restart flag written when systemd is not restarting the process
+run/
