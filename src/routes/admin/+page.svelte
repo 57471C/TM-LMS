@@ -36,7 +36,7 @@
 		created_at: string;
 		resolved_at: string | null;
 	};
-	type DraftQuestion = { prompt: string; choices: string; correct_index: number };
+	type DraftQuestion = { prompt: string; choices: string[]; correct_index: number };
 	type DraftSegment = {
 		title: string;
 		start_seconds: number;
@@ -91,13 +91,53 @@
 		return "Training Modules";
 	});
 
+	function blankQuestion(): DraftQuestion {
+		return { prompt: "", choices: ["", ""], correct_index: 0 };
+	}
+
 	function blankSegment(): DraftSegment {
 		return {
 			title: "",
 			start_seconds: 0,
 			gate_seconds: 1,
-			questions: [{ prompt: "", choices: "", correct_index: 0 }],
+			questions: [blankQuestion()],
 		};
+	}
+
+	function addChoice(question: DraftQuestion) {
+		question.choices.push("");
+	}
+
+	function removeChoice(question: DraftQuestion, index: number) {
+		if (question.choices.length <= 2) return;
+		question.choices.splice(index, 1);
+		if (index < question.correct_index) {
+			question.correct_index -= 1;
+		} else if (index === question.correct_index) {
+			question.correct_index = Math.min(index, question.choices.length - 1);
+		}
+	}
+
+	function normalizeQuestion(question: DraftQuestion):
+		| { ok: true; choices: string[]; correct_index: number }
+		| { ok: false; message: string } {
+		const trimmed = question.choices.map((choice) => choice.trim());
+		const selected = trimmed[question.correct_index];
+		if (!selected) {
+			return { ok: false, message: "select a filled choice as the correct answer." };
+		}
+		const choices: string[] = [];
+		let correctIndex = 0;
+		for (let index = 0; index < trimmed.length; index += 1) {
+			const choice = trimmed[index];
+			if (!choice) continue;
+			if (index === question.correct_index) correctIndex = choices.length;
+			choices.push(choice);
+		}
+		if (choices.length < 2) {
+			return { ok: false, message: "enter at least two choices." };
+		}
+		return { ok: true, choices, correct_index: correctIndex };
 	}
 
 	async function load() {
@@ -344,11 +384,19 @@
 				title: segment.title,
 				start_seconds: segment.start_seconds,
 				gate_seconds: segment.gate_seconds,
-				questions: segment.questions.map((question) => ({
-					prompt: question.prompt,
-					choices: question.choices.join(", "),
-					correct_index: question.correct_index,
-				})),
+				questions: segment.questions.map((question) => {
+					const choices = [...question.choices];
+					while (choices.length < 2) choices.push("");
+					const correctIndex =
+						question.correct_index >= 0 && question.correct_index < choices.length
+							? question.correct_index
+							: 0;
+					return {
+						prompt: question.prompt,
+						choices,
+						correct_index: correctIndex,
+					};
+				}),
 			}));
 			modalOpen = true;
 		} catch (err) {
@@ -361,6 +409,29 @@
 		modalError = "";
 		modalPending = true;
 		try {
+			const payloadSegments: DraftSegment[] = [];
+			for (let sIndex = 0; sIndex < segments.length; sIndex += 1) {
+				const segment = segments[sIndex];
+				const questions: DraftQuestion[] = [];
+				for (let qIndex = 0; qIndex < segment.questions.length; qIndex += 1) {
+					const normalized = normalizeQuestion(segment.questions[qIndex]);
+					if (!normalized.ok) {
+						modalError = `Segment ${sIndex + 1}, question ${qIndex + 1}: ${normalized.message}`;
+						return;
+					}
+					questions.push({
+						prompt: segment.questions[qIndex].prompt,
+						choices: normalized.choices,
+						correct_index: normalized.correct_index,
+					});
+				}
+				payloadSegments.push({
+					title: segment.title,
+					start_seconds: Number(segment.start_seconds),
+					gate_seconds: Number(segment.gate_seconds),
+					questions,
+				});
+			}
 			await api("/api/admin/modules", {
 				method: "POST",
 				body: JSON.stringify({
@@ -370,19 +441,7 @@
 					work_area: workArea || null,
 					visible,
 					video_filename: filename,
-					segments: segments.map((segment) => ({
-						title: segment.title,
-						start_seconds: Number(segment.start_seconds),
-						gate_seconds: Number(segment.gate_seconds),
-						questions: segment.questions.map((question) => ({
-							prompt: question.prompt,
-							choices: question.choices
-								.split(",")
-								.map((choice) => choice.trim())
-								.filter(Boolean),
-							correct_index: Number(question.correct_index),
-						})),
-					})),
+					segments: payloadSegments,
 				}),
 			});
 			const wasEditing = !!editing;
@@ -1129,37 +1188,51 @@
 											class="field-input h-[36px] text-[13px]"
 										/>
 									</div>
-									<div class="grid grid-cols-1 gap-2 sm:grid-cols-3">
-										<div class="sm:col-span-2">
-											<label for={`q-c-${sIndex}-${qIndex}`} class="mb-1 block text-[11px] font-semibold text-ink-secondary">
-												Choices (comma-separated)
-											</label>
-											<input
-												id={`q-c-${sIndex}-${qIndex}`}
-												type="text"
-												bind:value={question.choices}
-												class="field-input h-[36px] text-[13px]"
-											/>
-										</div>
-										<div>
-											<label for={`q-i-${sIndex}-${qIndex}`} class="mb-1 block text-[11px] font-semibold text-ink-secondary">
-												Correct Index (0-based)
-											</label>
-											<input
-												id={`q-i-${sIndex}-${qIndex}`}
-												type="number"
-												min="0"
-												bind:value={question.correct_index}
-												class="field-input h-[36px] font-mono text-[13px]"
-											/>
-										</div>
+									<div class="space-y-1.5">
+										<p class="text-[11px] font-semibold text-ink-secondary">Choices</p>
+										{#each question.choices as _, cIndex}
+											<div class="flex items-center gap-2">
+												<label class="flex h-[36px] shrink-0 items-center gap-1.5 text-[11px] font-semibold text-ink-secondary">
+													<input
+														type="radio"
+														name={`correct-${sIndex}-${qIndex}`}
+														checked={question.correct_index === cIndex}
+														onchange={() => (question.correct_index = cIndex)}
+														class="h-4 w-4 shrink-0 accent-navy"
+													/>
+													<span>Correct</span>
+												</label>
+												<input
+													id={`q-c-${sIndex}-${qIndex}-${cIndex}`}
+													type="text"
+													bind:value={question.choices[cIndex]}
+													aria-label={`Choice ${cIndex + 1}`}
+													class="field-input h-[36px] min-w-0 flex-1 text-[13px]"
+												/>
+												{#if question.choices.length > 2}
+													<button
+														type="button"
+														onclick={() => removeChoice(question, cIndex)}
+														class="btn btn-ghost h-[36px] shrink-0 px-2 text-[11px] text-critical"
+													>
+														Remove
+													</button>
+												{/if}
+											</div>
+										{/each}
+										<button
+											type="button"
+											onclick={() => addChoice(question)}
+											class="text-[12px] font-semibold text-navy-light hover:underline"
+										>
+											+ Add Choice
+										</button>
 									</div>
 								</div>
 							{/each}
 							<button
 								type="button"
-								onclick={() =>
-									segment.questions.push({ prompt: "", choices: "", correct_index: 0 })}
+								onclick={() => segment.questions.push(blankQuestion())}
 								class="text-[12px] font-semibold text-navy-light hover:underline"
 							>
 								+ Add Question

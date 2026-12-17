@@ -9,7 +9,7 @@
 		Eraser,
 		Loader2,
 	} from "lucide-svelte";
-	import { ACKNOWLEDGMENT_TEXT, buildCertificate } from "$lib/certificate";
+	import { ACKNOWLEDGMENT_TEXT, buildCertificate, certificateFilename } from "$lib/certificate";
 	import StatusBadge from "$lib/components/StatusBadge.svelte";
 	import { api } from "$lib/http";
 	import { bytesToBase64, type CompletionResult, type Review } from "$lib/player";
@@ -21,6 +21,7 @@
 	let error = $state("");
 	let result = $state<CompletionResult | null>(null);
 	let savedPdf = $state<Uint8Array | null>(null);
+	let certificateAt = $state<Date | null>(null);
 	let pending = $state(false);
 	let confirmed = $state(false);
 	let drew = $state(false);
@@ -88,14 +89,22 @@
 		drew = false;
 	}
 
-	function triggerPdfDownload(pdf: Uint8Array, docId: string, staffId: string) {
+	function triggerPdfDownload(pdf: Uint8Array, filename: string) {
 		const blob = new Blob([Uint8Array.from(pdf)], { type: "application/pdf" });
 		const url = URL.createObjectURL(blob);
 		const link = document.createElement("a");
 		link.href = url;
-		link.download = `${docId}-${staffId}.pdf`;
+		link.download = filename;
 		link.click();
 		URL.revokeObjectURL(url);
+	}
+
+	function downloadCertificate(pdf: Uint8Array, completedAt: Date) {
+		if (!review) return;
+		triggerPdfDownload(
+			pdf,
+			certificateFilename(review.staff_id, review.title, completedAt, review.doc_id),
+		);
 	}
 
 	async function submit(event: Event) {
@@ -110,7 +119,8 @@
 		error = "";
 		try {
 			const signature = canvas.toDataURL("image/png");
-			const pdf = await buildCertificate(review, signature, new Date());
+			const submittedAt = new Date();
+			const pdf = await buildCertificate(review, signature, submittedAt);
 			result = await api<CompletionResult>("/api/completions", {
 				method: "POST",
 				body: JSON.stringify({
@@ -122,7 +132,9 @@
 				}),
 			});
 			savedPdf = pdf;
-			triggerPdfDownload(pdf, review.doc_id, review.staff_id);
+			const fromServer = new Date(result.completed_at);
+			certificateAt = Number.isNaN(fromServer.getTime()) ? submittedAt : fromServer;
+			downloadCertificate(pdf, certificateAt);
 		} catch (err) {
 			error = err instanceof Error ? err.message : "Could not save the completion record";
 		} finally {
@@ -229,7 +241,7 @@
 					{#if savedPdf}
 						<button
 							type="button"
-							onclick={() => savedPdf && review && triggerPdfDownload(savedPdf, review.doc_id, review.staff_id)}
+							onclick={() => savedPdf && certificateAt && downloadCertificate(savedPdf, certificateAt)}
 							class="btn btn-secondary h-[44px] px-4 text-[14px]"
 						>
 							<Download class="h-4 w-4" strokeWidth={2} aria-hidden="true" />

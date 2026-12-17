@@ -752,6 +752,61 @@ fn decode_payload(input: &str) -> Result<Vec<u8>, ApiError> {
         .map_err(|_| ApiError::bad("Could not read the attached file"))
 }
 
+fn certificate_filename(
+    staff_id: &str,
+    title: &str,
+    fallback_doc_id: &str,
+    completed_at: chrono::DateTime<chrono::Utc>,
+) -> String {
+    let safe_title = sanitize_certificate_title(title, fallback_doc_id);
+    let yyyymmdd = completed_at.with_timezone(&chrono::Local).format("%Y%m%d");
+    format!("{staff_id}-{safe_title}-{yyyymmdd}.pdf")
+}
+
+fn sanitize_certificate_title(title: &str, fallback_doc_id: &str) -> String {
+    let mut replaced = String::with_capacity(title.len());
+    for ch in title.chars() {
+        if ch.is_control() {
+            continue;
+        }
+        if matches!(ch, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|') {
+            replaced.push('-');
+        } else {
+            replaced.push(ch);
+        }
+    }
+    let mut collapsed = String::with_capacity(replaced.len());
+    let mut in_space = false;
+    for ch in replaced.chars() {
+        if ch.is_whitespace() {
+            if !in_space {
+                collapsed.push(' ');
+                in_space = true;
+            }
+        } else {
+            collapsed.push(ch);
+            in_space = false;
+        }
+    }
+    let mut safe = collapsed.trim().to_string();
+    loop {
+        let next = safe.trim_end_matches('.').trim().to_string();
+        if next.len() == safe.len() {
+            break;
+        }
+        safe = next;
+    }
+    if !safe.is_empty() {
+        return safe;
+    }
+    let fallback = fallback_doc_id.trim();
+    if fallback.is_empty() {
+        "module".to_string()
+    } else {
+        fallback.to_string()
+    }
+}
+
 async fn complete_module(
     State(state): State<AppState>,
     Json(body): Json<CompletionBody>,
@@ -846,7 +901,12 @@ async fn complete_module(
         "ModuleTitle": module.title,
         "CompletedAt": completed,
     });
-    let filename = format!("{}-{}.pdf", module.doc_id, staff_id);
+    let filename = certificate_filename(
+        &staff_id,
+        &module.title,
+        &module.doc_id,
+        record.completed_at,
+    );
     match state
         .integrations
         .upload_pdf(&filename, &pdf, &metadata)
@@ -980,13 +1040,30 @@ async fn retry_exception(
             .await
             .map(|_| None),
         "filehold_upload" => {
+            let module_title = match state.db.module_detail(completion.module_id).await? {
+                Some((module, _)) => module.title,
+                None => exception
+                    .detail
+                    .get("ModuleTitle")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|title| !title.is_empty())
+                    .map(str::to_string)
+                    .unwrap_or_else(|| completion.doc_id.clone()),
+            };
             let metadata = json!({
                 "DocumentSchema": "HR-WHS",
                 "EmployeeID": completion.staff_id,
                 "DocID": completion.doc_id,
+                "ModuleTitle": module_title,
                 "CompletedAt": completion.completed_at.to_rfc3339(),
             });
-            let filename = format!("{}-{}.pdf", completion.doc_id, completion.staff_id);
+            let filename = certificate_filename(
+                &completion.staff_id,
+                &module_title,
+                &completion.doc_id,
+                completion.completed_at,
+            );
             state
                 .integrations
                 .upload_pdf(&filename, &completion.pdf, &metadata)
@@ -1443,4 +1520,58 @@ async fn stream_video(
         .and_then(|value| value.to_str().ok())
         .map(|value| value.to_string());
     video::stream_response(&base, &file, &method, range.as_deref()).await
+}
+
+#[cfg(test)]
+mod tests {
+    use chrono::{TimeZone, Utc};
+
+    use super::certificate_filename;
+
+    fn local_noon(year: i32, month: u32, day: u32) -> chrono::DateTime<Utc> {
+        chrono::Local
+            .with_ymd_and_hms(year, month, day, 12, 0, 0)
+            .single()
+            .expect("local noon exists")
+            .with_timezone(&Utc)
+    }
+
+    #[test]
+    fn certificate_filename_uses_staff_title_and_local_date() {
+        let completed_at = local_noon(2026, 12, 17);
+        assert_eq!(
+            certificate_filename("2662", "Manual Handling Refresher", "SWP-1", completed_at,),
+            "2662-Manual Handling Refresher-20261217.pdf",
+        );
+    }
+
+    #[test]
+    fn certificate_filename_sanitizes_illegal_characters() {
+        let completed_at = local_noon(2026, 12, 17);
+        assert_eq!(
+            certificate_filename("2662", "  Quiz: A/B*?\n\"<ok>|  ..", "SWP-9", completed_at,),
+            "2662-Quiz- A-B----ok---20261217.pdf",
+        );
+        assert_eq!(
+            certificate_filename("2662", "Hello   World...", "DOC", completed_at),
+            "2662-Hello World-20261217.pdf",
+        );
+        assert_eq!(
+            certificate_filename("2662", " \n\t... ", "SWP-9", completed_at),
+            "2662-SWP-9-20261217.pdf",
+        );
+        assert_eq!(
+            certificate_filename("2662", "...", "   ", completed_at),
+            "2662-module-20261217.pdf",
+        );
+        assert_eq!(
+            certificate_filename(
+                "2662",
+                "Refer to the SWP, SOP, SDS or department training",
+                "DOC",
+                completed_at,
+            ),
+            "2662-Refer to the SWP, SOP, SDS or department training-20261217.pdf",
+        );
+    }
 }
