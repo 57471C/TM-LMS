@@ -2,25 +2,46 @@
 	import { afterNavigate } from "$app/navigation";
 	import { page } from "$app/state";
 	import { onMount } from "svelte";
+	import {
+		AlertTriangle,
+		LayoutGrid,
+		RefreshCw,
+		Shield,
+		User,
+		Wrench,
+	} from "lucide-svelte";
 	import "../app.css";
-	import { loadStaff } from "$lib/staff";
+	import BrandLockup from "$lib/components/BrandLockup.svelte";
+	import ToastHost from "$lib/components/ToastHost.svelte";
+	import { loadStaff, type StaffSession } from "$lib/staff";
 
 	let { children } = $props();
-	let who = $state("");
+	let staff = $state<StaffSession | null>(null);
 	let maintenance = $state(false);
 	let admin = $state(false);
+	let checking = $state(false);
 
+	const pathname = $derived(page.url.pathname);
 	const blocked = $derived(
-		maintenance && !admin && !page.url.pathname.startsWith("/admin"),
+		maintenance && !admin && !pathname.startsWith("/admin"),
+	);
+	const isAdminRoute = $derived(pathname.startsWith("/admin"));
+	const isFocusedLearning = $derived(
+		pathname.startsWith("/modules/") && pathname !== "/modules/",
+	);
+	const showLearnerShell = $derived(
+		!blocked && !isAdminRoute && !isFocusedLearning && staff !== null,
+	);
+	const pageTitle = $derived(
+		pathname.startsWith("/modules") ? "Training Modules" : "Staff Training Summary",
 	);
 
-	function refresh() {
-		const staff = loadStaff();
-		who = staff ? `${staff.name} · ${staff.staff_id}` : "";
-		void checkMaintenance();
+	function refreshStaff() {
+		staff = loadStaff();
 	}
 
 	async function checkMaintenance() {
+		checking = true;
 		try {
 			const res = await fetch("/api/health");
 			const body = (await res.json()) as { maintenance?: boolean };
@@ -29,6 +50,8 @@
 			maintenance = false;
 		}
 		if (!maintenance) {
+			admin = false;
+			checking = false;
 			return;
 		}
 		try {
@@ -36,31 +59,199 @@
 			admin = me.ok;
 		} catch {
 			admin = false;
+		} finally {
+			checking = false;
 		}
 	}
 
-	onMount(refresh);
+	function refresh() {
+		refreshStaff();
+		void checkMaintenance();
+	}
+
+	onMount(() => {
+		refresh();
+		window.addEventListener("tm-lms-staff-change", refreshStaff);
+		return () => window.removeEventListener("tm-lms-staff-change", refreshStaff);
+	});
 	afterNavigate(refresh);
 </script>
 
-<div class="min-h-screen bg-floor text-paper">
-	<header class="border-b border-white/10">
-		<div class="mx-auto flex max-w-3xl items-baseline justify-between gap-4 px-4 py-4">
-			<a href="/" class="text-lg font-semibold tracking-tight">TM-LMS</a>
-			<div class="flex items-baseline gap-4 text-sm text-paper/70">
-				{#if who}
-					<span>{who}</span>
-				{/if}
-				<a href="/admin/login" class="hover:text-paper">Admin</a>
+<ToastHost />
+
+{#if blocked}
+	<div class="flex min-h-screen flex-col items-center justify-center bg-canvas px-4 py-8">
+		<div class="w-full max-w-md overflow-hidden rounded-xl border border-border bg-surface shadow-[0_1px_2px_rgba(15,23,42,0.05)]">
+			<div class="border-b border-navy-dark bg-navy px-6 py-5 text-white">
+				<BrandLockup variant="white" size="lg" label="TRIPLE M LEARNING · MAINTENANCE" />
+			</div>
+			<div class="p-6">
+				<div class="inline-flex h-10 w-10 items-center justify-center rounded-lg border border-warning-border bg-warning-bg text-warning">
+					<Wrench class="h-5 w-5" strokeWidth={2} aria-hidden="true" />
+				</div>
+				<h1 class="mt-4 font-display text-[22px] font-bold tracking-[-0.02em] text-ink">
+					System under maintenance
+				</h1>
+				<p class="mt-2 text-[15px] leading-[1.6] text-ink-secondary">
+					TM-LMS is currently being updated. Please wait a moment and try again.
+				</p>
+				<div class="mt-6 flex flex-wrap items-center justify-between gap-3">
+					<button
+						type="button"
+						onclick={() => void checkMaintenance()}
+						disabled={checking}
+						class="btn btn-primary h-[44px] px-4 text-[14px]"
+					>
+						<RefreshCw class={`h-4 w-4 ${checking ? "animate-spin" : ""}`} strokeWidth={2} aria-hidden="true" />
+						<span>{checking ? "Checking…" : "Check Again"}</span>
+					</button>
+					<a href="/admin/login" class="text-[13px] font-semibold text-navy-light hover:underline">
+						Admin Sign-In
+					</a>
+				</div>
 			</div>
 		</div>
-	</header>
-	<main class="mx-auto max-w-3xl px-4 py-8">
-		{#if blocked}
-			<h1 class="text-3xl font-semibold">System under maintenance</h1>
-			<p class="mt-3 text-paper/80">TM-LMS is being updated. Please try again shortly.</p>
-		{:else}
-			{@render children()}
-		{/if}
-	</main>
-</div>
+	</div>
+{:else if isAdminRoute || isFocusedLearning}
+	{#if maintenance && admin && !isAdminRoute}
+		<div class="no-print border-b border-warning-border bg-warning-bg px-4 py-2 text-[13px] text-warning">
+			<div class="mx-auto flex max-w-4xl items-center justify-between gap-3">
+				<span class="inline-flex items-center gap-2 font-medium">
+					<AlertTriangle class="h-4 w-4 shrink-0 text-warning-accent" strokeWidth={2} aria-hidden="true" />
+					Maintenance mode is active (visible to admins only).
+				</span>
+				<a href="/admin" class="font-semibold underline">Open Admin</a>
+			</div>
+		</div>
+	{/if}
+	<div class="min-h-screen bg-canvas text-ink">
+		{@render children()}
+	</div>
+{:else if showLearnerShell && staff}
+	<div class="flex min-h-screen bg-canvas text-ink">
+		<!-- Desktop & Landscape Tablet Left Sidebar (>=1024px) -->
+		<aside class="no-print hidden w-64 shrink-0 flex-col justify-between border-r border-border-subtle bg-surface lg:flex">
+			<div>
+				<div class="flex h-16 flex-col justify-center border-b border-border-subtle px-5">
+					<BrandLockup variant="navy" size="sm" label="TRIPLE M LEARNING" />
+				</div>
+
+				<div class="p-3">
+					<p class="px-3 pb-1.5 text-[11px] font-semibold uppercase tracking-[0.06em] text-ink-muted">
+						My Training
+					</p>
+					<nav aria-label="Learner navigation" class="space-y-1">
+						<a
+							href="/"
+							class={`btn w-full justify-start px-3 py-2 text-[14px] ${
+								pathname === "/"
+									? "border border-navy-tint-border bg-navy-tint font-semibold text-navy shadow-[0_1px_2px_rgba(15,23,42,0.05)]"
+									: "border border-transparent font-medium text-ink-secondary hover:bg-surface-alt hover:text-ink"
+							}`}
+						>
+							<User class="h-4 w-4 shrink-0" strokeWidth={2} aria-hidden="true" />
+							<span>Staff Summary</span>
+						</a>
+						<a
+							href="/modules"
+							class={`btn w-full justify-start px-3 py-2 text-[14px] ${
+								pathname.startsWith("/modules")
+									? "border border-navy-tint-border bg-navy-tint font-semibold text-navy shadow-[0_1px_2px_rgba(15,23,42,0.05)]"
+									: "border border-transparent font-medium text-ink-secondary hover:bg-surface-alt hover:text-ink"
+							}`}
+						>
+							<LayoutGrid class="h-4 w-4 shrink-0" strokeWidth={2} aria-hidden="true" />
+							<span>Modules</span>
+						</a>
+					</nav>
+				</div>
+			</div>
+
+			<div class="space-y-2.5 border-t border-border-subtle p-3">
+				<div class="rounded-md border border-border-subtle bg-canvas px-3 py-2">
+					<p class="truncate text-[13px] font-semibold text-ink">{staff.name}</p>
+					<p class="mt-0.5 font-mono text-[11px] text-ink-muted tabular-nums">
+						StaffID {staff.staff_id}{staff.work_area ? ` · ${staff.work_area}` : ""}
+					</p>
+				</div>
+				<a href="/admin/login" class="btn btn-secondary h-[36px] w-full px-3 text-[12px]">
+					<Shield class="h-3.5 w-3.5" strokeWidth={2} aria-hidden="true" />
+					<span>Admin Sign-In</span>
+				</a>
+			</div>
+		</aside>
+
+		<div class="flex min-w-0 flex-1 flex-col">
+			{#if maintenance && admin}
+				<div class="no-print border-b border-warning-border bg-warning-bg px-4 py-2 text-[13px] text-warning">
+					<div class="flex items-center justify-between gap-3">
+						<span class="inline-flex items-center gap-2 font-medium">
+							<AlertTriangle class="h-4 w-4 shrink-0 text-warning-accent" strokeWidth={2} aria-hidden="true" />
+							Maintenance mode is active.
+						</span>
+						<a href="/admin" class="font-semibold underline">Manage in Admin</a>
+					</div>
+				</div>
+			{/if}
+
+			<!-- Tablet Portrait (<1024px) Single Top Bar + Desktop Sticky Top Bar -->
+			<header class="no-print sticky top-0 z-20 flex h-16 shrink-0 items-center justify-between gap-4 border-b border-border-subtle bg-surface px-4 sm:px-6">
+				<div class="flex min-w-0 items-center gap-4">
+					<div class="lg:hidden">
+						<BrandLockup variant="navy" size="sm" label="" />
+					</div>
+					<h1 class="hidden truncate font-display text-[20px] font-bold tracking-[-0.02em] text-ink lg:block">
+						{pageTitle}
+					</h1>
+				</div>
+
+				<!-- Inline Tablet Nav (<1024px) — 44px touch targets, no bottom bar -->
+				<nav aria-label="Tablet navigation" class="flex items-center gap-2 lg:hidden">
+					<a
+						href="/"
+						class={`btn h-[44px] px-3 text-[13px] ${
+							pathname === "/"
+								? "border border-navy-tint-border bg-navy-tint text-navy"
+								: "btn-ghost"
+						}`}
+					>
+						<User class="h-4 w-4" strokeWidth={2} aria-hidden="true" />
+						<span>Staff</span>
+					</a>
+					<a
+						href="/modules"
+						class={`btn h-[44px] px-3 text-[13px] ${
+							pathname.startsWith("/modules")
+								? "border border-navy-tint-border bg-navy-tint text-navy"
+								: "btn-ghost"
+						}`}
+					>
+						<LayoutGrid class="h-4 w-4" strokeWidth={2} aria-hidden="true" />
+						<span>Modules</span>
+					</a>
+					<a href="/admin/login" class="btn btn-secondary h-[44px] px-3 text-[13px]">
+						<Shield class="h-4 w-4" strokeWidth={2} aria-hidden="true" />
+						<span>Admin</span>
+					</a>
+				</nav>
+
+				<div class="hidden items-center gap-2 sm:flex">
+					<span class="rounded-full border border-border bg-surface-alt px-3 py-1 font-mono text-[12px] font-medium text-ink-secondary tabular-nums">
+						{staff.staff_id} · {staff.name}
+					</span>
+				</div>
+			</header>
+
+			<main class="flex-1">
+				<div class="mx-auto max-w-[1152px] px-4 py-6 sm:px-6">
+					{@render children()}
+				</div>
+			</main>
+		</div>
+	</div>
+{:else}
+	<!-- Unauthenticated Entry (/) -->
+	<div class="min-h-screen bg-canvas text-ink">
+		{@render children()}
+	</div>
+{/if}

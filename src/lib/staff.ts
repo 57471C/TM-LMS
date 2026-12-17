@@ -20,8 +20,14 @@ export function loadStaff(): StaffSession | null {
 
 export function saveStaff(staff: StaffSession) {
 	sessionStorage.setItem(KEY, JSON.stringify(staff));
+	if (typeof window !== "undefined") {
+		window.dispatchEvent(new Event("tm-lms-staff-change"));
+	}
 }
 
 export function clearStaff() {
 	sessionStorage.removeItem(KEY);
+	if (typeof window !== "undefined") {
+		window.dispatchEvent(new Event("tm-lms-staff-change"));
+	}
 }

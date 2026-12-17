@@ -1,7 +1,16 @@
 <script lang="ts">
 	import { page } from "$app/state";
 	import { onMount } from "svelte";
-	import { buildCertificate } from "$lib/certificate";
+	import {
+		AlertTriangle,
+		ArrowLeft,
+		CheckCircle2,
+		Download,
+		Eraser,
+		Loader2,
+	} from "lucide-svelte";
+	import { ACKNOWLEDGMENT_TEXT, buildCertificate } from "$lib/certificate";
+	import StatusBadge from "$lib/components/StatusBadge.svelte";
 	import { api } from "$lib/http";
 	import { bytesToBase64, type CompletionResult, type Review } from "$lib/player";
 	import { loadStaff } from "$lib/staff";
@@ -11,6 +20,7 @@
 	let review = $state<Review | null>(null);
 	let error = $state("");
 	let result = $state<CompletionResult | null>(null);
+	let savedPdf = $state<Uint8Array | null>(null);
 	let pending = $state(false);
 	let confirmed = $state(false);
 	let drew = $state(false);
@@ -29,7 +39,7 @@
 				`/api/modules/${moduleId}/review?staff_id=${encodeURIComponent(staff.staff_id)}`,
 			);
 		} catch (err) {
-			error = err instanceof Error ? err.message : "Could not load the summary";
+			error = err instanceof Error ? err.message : "Could not load the completion summary";
 		}
 	});
 
@@ -39,7 +49,7 @@
 		if (!ctx) return;
 		ctx.lineWidth = 2.5;
 		ctx.lineCap = "round";
-		ctx.strokeStyle = "#1a1c16";
+		ctx.strokeStyle = "#0F172A";
 	});
 
 	function point(event: PointerEvent) {
@@ -78,12 +88,22 @@
 		drew = false;
 	}
 
+	function triggerPdfDownload(pdf: Uint8Array, docId: string, staffId: string) {
+		const blob = new Blob([Uint8Array.from(pdf)], { type: "application/pdf" });
+		const url = URL.createObjectURL(blob);
+		const link = document.createElement("a");
+		link.href = url;
+		link.download = `${docId}-${staffId}.pdf`;
+		link.click();
+		URL.revokeObjectURL(url);
+	}
+
 	async function submit(event: Event) {
 		event.preventDefault();
 		const staff = loadStaff();
 		if (!staff || !review || !canvas) return;
 		if (!drew || !confirmed) {
-			error = "Draw your signature and confirm the record.";
+			error = "Draw your signature and tick the acknowledgment box to continue.";
 			return;
 		}
 		pending = true;
@@ -101,94 +121,230 @@
 					pdf_base64: bytesToBase64(pdf),
 				}),
 			});
-			const blob = new Blob([Uint8Array.from(pdf)], { type: "application/pdf" });
-			const url = URL.createObjectURL(blob);
-			const link = document.createElement("a");
-			link.href = url;
-			link.download = `${review.doc_id}-${review.staff_id}.pdf`;
-			link.click();
-			URL.revokeObjectURL(url);
+			savedPdf = pdf;
+			triggerPdfDownload(pdf, review.doc_id, review.staff_id);
 		} catch (err) {
-			error = err instanceof Error ? err.message : "Could not save the record";
+			error = err instanceof Error ? err.message : "Could not save the completion record";
 		} finally {
 			pending = false;
 		}
 	}
 </script>
 
-{#if error && !review}
-	<p class="rounded-md bg-brick/20 px-4 py-3">{error}</p>
-	<a class="mt-4 inline-block text-amber" href={`/modules/${moduleId}`}>Back to the video</a>
-{:else if !review}
-	<p class="text-paper/70">Loading the summary…</p>
-{:else if result}
-	<h1 class="text-3xl font-semibold">Record saved</h1>
-	<p class="mt-3 text-paper/80">
-		{review.title} for {review.staff_name} is stored in TM-LMS. The certificate downloaded to this
-		computer.
-	</p>
-	<ul class="mt-4 grid gap-2 text-sm">
-		<li>SWP update: {result.swp_status}</li>
-		<li>FileHold upload: {result.filehold_status}</li>
-	</ul>
-	{#if result.exceptions.length}
-		<p class="mt-4 rounded-md bg-paper px-4 py-3 text-ink">
-			An external write failed. An admin exception is open. The local record is kept.
-		</p>
-	{:else if result.swp_status === "skipped" || result.filehold_status === "skipped"}
-		<p class="mt-4 text-paper/70">
-			SWP or FileHold is not configured in this environment, so that step was skipped.
-		</p>
-	{/if}
-	<a class="mt-6 inline-block bg-amber px-4 py-3 font-semibold text-ink" href="/modules">Back to modules</a>
-{:else}
-	<p class="text-sm uppercase tracking-wide text-amber">{review.doc_id}</p>
-	<h1 class="mt-1 text-3xl font-semibold">Sign-off</h1>
-	<p class="mt-2 text-paper/70">{review.staff_name} · {review.work_area || "All areas"}</p>
-
-	<ol class="mt-6 grid gap-3">
-		{#each review.segments as segment}
-			<li class="rounded-md bg-paper p-4 text-ink">
-				<p class="font-semibold">
-					{segment.title}
-					<span class="font-normal text-pine">{segment.result === "tick" ? "Passed" : "Not passed"}</span>
-				</p>
-				{#each segment.questions as question}
-					<p class="mt-2 text-sm">{question.prompt}</p>
-					<p class="text-sm text-ink/70">
-						Your answer: {question.choices[question.chosen_index] ?? "No answer"}
-					</p>
-				{/each}
-			</li>
-		{/each}
-	</ol>
-
-	<form class="mt-6" onsubmit={submit}>
-		<p class="font-semibold">Signature</p>
-		<canvas
-			bind:this={canvas}
-			width="640"
-			height="180"
-			class="mt-2 w-full touch-none rounded-md border border-line bg-white"
-			onpointerdown={down}
-			onpointermove={move}
-			onpointerup={up}
-			onpointerleave={up}
-		></canvas>
-		<button type="button" class="mt-2 text-sm text-paper/70" onclick={clearCanvas}>Clear signature</button>
-		<label class="mt-4 flex items-start gap-2">
-			<input type="checkbox" bind:checked={confirmed} />
-			<span>I confirm this record of the module, including the gate results above.</span>
-		</label>
-		{#if error}
-			<p class="mt-3 text-amber">{error}</p>
-		{/if}
-		<button
-			type="submit"
-			class="mt-4 bg-amber px-4 py-3 font-semibold text-ink disabled:opacity-50"
-			disabled={pending || !drew || !confirmed}
+<!-- Sticky 56px Minimal Lesson Header -->
+<header class="sticky top-0 z-20 border-b border-border-subtle bg-surface">
+	<div class="mx-auto flex h-[56px] max-w-4xl items-center justify-between gap-3 px-4">
+		<a
+			href={result ? "/modules" : `/modules/${moduleId}`}
+			class="btn btn-secondary h-[38px] shrink-0 px-3 text-[13px]"
 		>
-			{pending ? "Saving…" : "Save record"}
-		</button>
-	</form>
-{/if}
+			<ArrowLeft class="h-4 w-4" strokeWidth={2} aria-hidden="true" />
+			<span>{result ? "Modules" : "Back to Video"}</span>
+		</a>
+
+		{#if review}
+			<div class="min-w-0 text-center">
+				<p class="truncate font-mono text-[11px] text-ink-muted">{review.doc_id}</p>
+				<p class="truncate font-display text-[14px] font-semibold text-ink">{review.title}</p>
+			</div>
+		{/if}
+
+		<span class="shrink-0 rounded-full border border-compliant-border bg-compliant-bg px-3 py-1 text-[11px] font-semibold text-compliant">
+			{result ? "Completed" : "Sign-Off"}
+		</span>
+	</div>
+	<div class="h-1 w-full bg-border-subtle">
+		<div class="h-full w-full bg-compliant"></div>
+	</div>
+</header>
+
+<main class="mx-auto max-w-3xl px-4 py-6">
+	{#if error && !review}
+		<div
+			role="alert"
+			class="card-surface flex flex-wrap items-center justify-between gap-4 border-critical-border bg-critical-bg p-5"
+		>
+			<div>
+				<p class="text-[15px] font-semibold text-critical">Unable to load sign-off summary</p>
+				<p class="mt-0.5 text-[13px] text-ink-secondary">{error}</p>
+			</div>
+			<a href={`/modules/${moduleId}`} class="btn btn-secondary h-[44px] px-4 text-[14px]">
+				Back to Video
+			</a>
+		</div>
+	{:else if !review}
+		<div class="space-y-4">
+			<div class="card-surface space-y-3 p-5">
+				<div class="skeleton h-5 w-32"></div>
+				<div class="skeleton h-7 w-2/3"></div>
+				<div class="skeleton h-4 w-1/2"></div>
+			</div>
+			<div class="card-surface space-y-3 p-5">
+				<div class="skeleton h-44 w-full"></div>
+			</div>
+		</div>
+	{:else if result}
+		<div class="space-y-5">
+			<section class="rounded-lg border border-compliant-border bg-compliant-bg p-5 sm:p-6">
+				<div class="flex items-start gap-3">
+					<CheckCircle2 class="mt-0.5 h-6 w-6 shrink-0 text-compliant" strokeWidth={2} aria-hidden="true" />
+					<div class="space-y-1">
+						<h1 class="font-display text-[22px] font-bold text-compliant">
+							Completion Record Saved
+						</h1>
+						<p class="text-[15px] leading-[1.55] text-ink">
+							<strong>{review.title}</strong> for <strong>{review.staff_name}</strong> (<span class="font-mono">{review.staff_id}</span>) is stored in Triple M Learning and your PDF certificate has downloaded.
+						</p>
+					</div>
+				</div>
+
+				<div class="mt-4 flex flex-wrap gap-2">
+					<StatusBadge
+						tone={result.swp_status === "ok" || result.swp_status === "synced" ? "compliant" : "pending"}
+						label={`SWP: ${result.swp_status}`}
+					/>
+					<StatusBadge
+						tone={result.filehold_status === "ok" || result.filehold_status === "uploaded" ? "compliant" : "pending"}
+						label={`FileHold: ${result.filehold_status}`}
+					/>
+				</div>
+
+				{#if result.exceptions.length}
+					<div class="mt-4 flex items-start gap-2.5 rounded-lg border border-warning-border bg-warning-bg px-4 py-3 text-[13px] text-warning">
+						<AlertTriangle class="mt-0.5 h-4 w-4 shrink-0 text-warning-accent" strokeWidth={2} aria-hidden="true" />
+						<span>
+							An external write failed and an admin exception has been logged. Your local training record is safely kept.
+						</span>
+					</div>
+				{:else if result.swp_status === "skipped" || result.filehold_status === "skipped"}
+					<p class="mt-4 text-[13px] text-ink-secondary">
+						SWP or FileHold is not configured in this environment, so that external sync step was skipped.
+					</p>
+				{/if}
+
+				<div class="mt-5 flex flex-wrap gap-3">
+					<a href="/modules" class="btn btn-primary h-[44px] px-5 text-[14px]">
+						Back to Modules
+					</a>
+					{#if savedPdf}
+						<button
+							type="button"
+							onclick={() => savedPdf && review && triggerPdfDownload(savedPdf, review.doc_id, review.staff_id)}
+							class="btn btn-secondary h-[44px] px-4 text-[14px]"
+						>
+							<Download class="h-4 w-4" strokeWidth={2} aria-hidden="true" />
+							<span>Download PDF Again</span>
+						</button>
+					{/if}
+				</div>
+			</section>
+		</div>
+	{:else}
+		<div class="space-y-5">
+			<!-- Summary Banner -->
+			<section class="card-surface border-t-[3px] border-t-navy p-5">
+				<p class="font-mono text-[12px] font-medium text-ink-muted">{review.doc_id} · SIGN-OFF</p>
+				<h1 class="mt-1 font-display text-[24px] font-bold tracking-[-0.02em] text-ink">
+					{review.title}
+				</h1>
+				<p class="mt-1 text-[14px] text-ink-secondary">
+					{review.staff_name} · <span class="font-mono">{review.staff_id}</span> · {review.work_area || "All areas"}
+				</p>
+			</section>
+
+			<!-- Checkpoint Q&A Review -->
+			<ol class="space-y-3">
+				{#each review.segments as segment}
+					<li class="card-surface border-border p-4 sm:p-5 space-y-3">
+						<div class="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle pb-2.5">
+							<h2 class="font-display text-[16px] font-semibold text-ink">{segment.title}</h2>
+							<StatusBadge
+								tone={segment.result === "tick" ? "compliant" : "critical"}
+								label={segment.result === "tick" ? "Passed" : "Not Passed"}
+							/>
+						</div>
+
+						<div class="space-y-2.5">
+							{#each segment.questions as question}
+								<div>
+									<p class="text-[16px] font-medium leading-[1.45] text-ink">{question.prompt}</p>
+									<p class="mt-0.5 text-[14px] text-ink-secondary">
+										Your answer: {question.choices[question.chosen_index] ?? "No answer"}
+									</p>
+								</div>
+							{/each}
+						</div>
+					</li>
+				{/each}
+			</ol>
+
+			<!-- Signature & Acknowledgment Form -->
+			<form class="card-surface border-border p-5 space-y-4" onsubmit={submit}>
+				<div class="flex items-center justify-between gap-3">
+					<label for="sig-canvas" class="font-display text-[16px] font-semibold text-ink">
+						Worker Signature
+					</label>
+					<button
+						type="button"
+						onclick={clearCanvas}
+						class="btn btn-secondary h-[36px] px-3 text-[12px]"
+					>
+						<Eraser class="h-3.5 w-3.5" strokeWidth={2} aria-hidden="true" />
+						<span>Clear Signature</span>
+					</button>
+				</div>
+
+				<div class="relative overflow-hidden rounded-md border border-border bg-white">
+					<canvas
+						id="sig-canvas"
+						bind:this={canvas}
+						width="640"
+						height="180"
+						class="block h-[180px] w-full cursor-crosshair touch-none bg-white"
+						onpointerdown={down}
+						onpointermove={move}
+						onpointerup={up}
+						onpointerleave={up}
+					></canvas>
+					<div class="pointer-events-none absolute inset-x-6 bottom-5 border-b border-dashed border-border"></div>
+					{#if !drew}
+						<span class="pointer-events-none absolute bottom-6 left-6 text-[12px] text-ink-disabled">
+							Sign above this line with mouse, stylus, or finger
+						</span>
+					{/if}
+				</div>
+
+				<label class="flex min-h-[44px] cursor-pointer items-start gap-3 rounded-lg border border-border-subtle bg-canvas p-3.5">
+					<input
+						type="checkbox"
+						bind:checked={confirmed}
+						class="mt-1 h-5 w-5 shrink-0 accent-navy"
+					/>
+					<span class="text-[15px] leading-[1.55] text-ink">
+						{ACKNOWLEDGMENT_TEXT}
+					</span>
+				</label>
+
+				{#if error}
+					<p role="alert" class="rounded-md border border-critical-border bg-critical-bg px-3.5 py-2.5 text-[13px] font-medium text-critical">
+						{error}
+					</p>
+				{/if}
+
+				<button
+					type="submit"
+					disabled={pending || !drew || !confirmed}
+					class="btn btn-success h-[44px] w-full px-5 text-[14px] sm:w-auto"
+				>
+					{#if pending}
+						<Loader2 class="h-4 w-4 animate-spin" strokeWidth={2} aria-hidden="true" />
+						<span>Saving &amp; Issuing Certificate…</span>
+					{:else}
+						<CheckCircle2 class="h-4 w-4" strokeWidth={2} aria-hidden="true" />
+						<span>Save &amp; Issue Certificate</span>
+					{/if}
+				</button>
+			</form>
+		</div>
+	{/if}
+</main>

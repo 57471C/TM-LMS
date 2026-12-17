@@ -1,5 +1,8 @@
 <script lang="ts">
 	import { onMount } from "svelte";
+	import { ArrowRight, History, Loader2, LogOut, Shield } from "lucide-svelte";
+	import BrandLockup from "$lib/components/BrandLockup.svelte";
+	import StatusBadge from "$lib/components/StatusBadge.svelte";
 	import { api } from "$lib/http";
 	import { clearStaff, loadStaff, saveStaff, type StaffSession } from "$lib/staff";
 
@@ -11,7 +14,10 @@
 	let completions = $state<Completion[]>([]);
 	let error = $state("");
 	let pending = $state(false);
+	let refreshing = $state(false);
 	let request = 0;
+
+	const lastCompleted = $derived(completions[0]?.completed_at ?? null);
 
 	async function loadHistory(id: string) {
 		const token = ++request;
@@ -29,9 +35,14 @@
 		const saved = loadStaff();
 		if (!saved) return;
 		staff = saved;
-		void loadHistory(saved.staff_id).catch((err) => {
-			error = err instanceof Error ? err.message : "Could not refresh this StaffID";
-		});
+		refreshing = true;
+		void loadHistory(saved.staff_id)
+			.catch((err) => {
+				error = err instanceof Error ? err.message : "Could not refresh this StaffID";
+			})
+			.finally(() => {
+				refreshing = false;
+			});
 	});
 
 	async function submit(event: Event) {
@@ -58,56 +69,204 @@
 		error = "";
 	}
 
-	function when(iso: string) {
-		return new Date(iso).toLocaleString("en-AU", { dateStyle: "medium", timeStyle: "short" });
+	function formatWhen(iso: string) {
+		return new Date(iso).toLocaleString("en-AU", {
+			dateStyle: "medium",
+			timeStyle: "short",
+		});
+	}
+
+	function formatShortDate(iso: string) {
+		return new Date(iso).toLocaleDateString("en-AU", {
+			day: "2-digit",
+			month: "short",
+			year: "numeric",
+		});
 	}
 </script>
 
 {#if staff}
-	<section class="rounded-md bg-paper p-6 text-ink">
-		<p class="text-sm uppercase tracking-wide text-pine">StaffID {staff.staff_id}</p>
-		<h1 class="mt-1 text-3xl font-semibold">{staff.name}</h1>
-		<p class="mt-1">{staff.work_area || "No work area"}</p>
-		<h2 class="mt-6 text-sm uppercase tracking-wide text-ink/60">Previous completions</h2>
-		{#if completions.length === 0}
-			<p class="mt-2">No completions yet.</p>
-		{:else}
-			<ul class="mt-2 grid gap-2">
-				{#each completions as item}
-					<li class="border-t border-line pt-2">
-						<span class="font-semibold">{item.title}</span>
-						<span class="text-ink/70"> {item.doc_id} · {when(item.completed_at)}</span>
-					</li>
-				{/each}
-			</ul>
-		{/if}
-		<div class="mt-6 flex flex-wrap gap-3">
-			<a class="bg-amber px-4 py-3 font-semibold text-ink" href="/modules">View modules</a>
-			<button type="button" class="px-4 py-3" onclick={reset}>Use a different StaffID</button>
-		</div>
-		{#if error}
-			<p class="mt-3 text-brick">{error}</p>
-		{/if}
-	</section>
-{:else}
-	<section class="rounded-md bg-paper p-6 text-ink">
-		<p class="text-sm uppercase tracking-wide text-pine">StaffID</p>
-		<h1 class="mt-1 text-3xl font-semibold">Start a module</h1>
-		<p class="mt-2 max-w-prose">Enter the StaffID from your SWP record.</p>
-		<form class="mt-6 grid gap-3" onsubmit={submit}>
-			<label class="grid gap-2 font-semibold" for="staff-id">StaffID</label>
-			<input
-				id="staff-id"
-				class="border border-line bg-white px-3 py-3 text-2xl tracking-wide"
-				autocomplete="off"
-				bind:value={staffId}
-			/>
+	<div class="space-y-6">
+		<!-- Featured Staff Identity Card (3px solid #042464 top rule) -->
+		<section class="card-surface border-t-[3px] border-t-navy p-5 sm:p-6 shadow-[0_1px_2px_rgba(15,23,42,0.05)]">
+			<div class="flex flex-wrap items-start justify-between gap-4">
+				<div>
+					<p class="font-mono text-[12px] font-medium text-navy-light tabular-nums">
+						STAFFID {staff.staff_id}
+					</p>
+					<h2 class="mt-0.5 font-display text-[28px] font-bold leading-[1.2] tracking-[-0.02em] text-ink">
+						{staff.name}
+					</h2>
+					<p class="mt-1 text-[14px] text-ink-secondary">
+						{staff.work_area || "All work areas"} · Triple M WHS Training
+					</p>
+				</div>
+
+				<div class="flex flex-wrap items-center gap-2.5">
+					<a href="/modules" class="btn btn-primary h-[44px] px-4 text-[14px]">
+						<span>View Modules</span>
+						<ArrowRight class="h-4 w-4" strokeWidth={2} aria-hidden="true" />
+					</a>
+					<button type="button" onclick={reset} class="btn btn-secondary h-[44px] px-4 text-[14px]">
+						<LogOut class="h-4 w-4" strokeWidth={2} aria-hidden="true" />
+						<span>Switch StaffID</span>
+					</button>
+				</div>
+			</div>
+
+			<!-- 3-Column Real Summary Strip -->
+			<div class="mt-5 grid grid-cols-1 gap-3 border-t border-border-subtle pt-5 sm:grid-cols-3 sm:gap-4">
+				<div class="rounded-lg border border-border-subtle bg-canvas p-3.5">
+					<p class="text-[11px] font-semibold uppercase tracking-[0.06em] text-ink-muted">
+						Work Area
+					</p>
+					<p class="mt-1 font-display text-[18px] font-bold text-ink">
+						{staff.work_area || "All Areas"}
+					</p>
+				</div>
+				<div class="rounded-lg border border-border-subtle bg-canvas p-3.5">
+					<p class="text-[11px] font-semibold uppercase tracking-[0.06em] text-ink-muted">
+						Completed Modules
+					</p>
+					<p class="mt-0.5 font-display text-[24px] font-bold text-compliant tabular-nums">
+						{completions.length}
+					</p>
+				</div>
+				<div class="rounded-lg border border-border-subtle bg-canvas p-3.5">
+					<p class="text-[11px] font-semibold uppercase tracking-[0.06em] text-ink-muted">
+						Last Completed
+					</p>
+					<p class="mt-1 font-display text-[16px] font-bold text-ink tabular-nums">
+						{lastCompleted ? formatShortDate(lastCompleted) : "None yet"}
+					</p>
+				</div>
+			</div>
+
 			{#if error}
-				<p class="text-brick">{error}</p>
+				<p role="alert" class="mt-4 rounded-md border border-critical-border bg-critical-bg px-3.5 py-2.5 text-[13px] font-medium text-critical">
+					{error}
+				</p>
 			{/if}
-			<button type="submit" class="w-fit bg-amber px-5 py-3 font-semibold" disabled={pending}>
-				{pending ? "Checking…" : "Continue"}
-			</button>
-		</form>
-	</section>
+		</section>
+
+		<!-- Previous Completions -->
+		<section class="card-surface p-5 sm:p-6">
+			<div class="flex items-center justify-between gap-2">
+				<h3 class="font-display text-[16px] font-semibold text-ink">Previous Completions</h3>
+				{#if refreshing}
+					<span class="inline-flex items-center gap-1.5 text-[12px] text-ink-muted">
+						<Loader2 class="h-3.5 w-3.5 animate-spin" strokeWidth={2} aria-hidden="true" />
+						Refreshing…
+					</span>
+				{/if}
+			</div>
+
+			{#if refreshing && completions.length === 0}
+				<div class="mt-4 space-y-3">
+					<div class="skeleton h-12 w-full"></div>
+					<div class="skeleton h-12 w-full"></div>
+				</div>
+			{:else if completions.length === 0}
+				<div class="mt-4 flex flex-wrap items-center justify-between gap-4 rounded-lg border border-border-subtle bg-canvas p-5">
+					<div class="flex items-center gap-3">
+						<History class="h-6 w-6 shrink-0 text-ink-muted" strokeWidth={1.75} aria-hidden="true" />
+						<div>
+							<p class="text-[15px] font-semibold text-ink">No completions recorded yet</p>
+							<p class="text-[13px] text-ink-secondary">
+								Open your training catalog to start your first module.
+							</p>
+						</div>
+					</div>
+					<a href="/modules" class="btn btn-primary h-[44px] px-4 text-[14px]">
+						Browse Modules
+					</a>
+				</div>
+			{:else}
+				<ul class="mt-3 divide-y divide-border-subtle">
+					{#each completions as item}
+						<li class="flex flex-wrap items-center justify-between gap-3 py-3">
+							<div class="min-w-0">
+								<p class="text-[15px] font-semibold text-ink">{item.title}</p>
+								<p class="mt-0.5 font-mono text-[12px] text-ink-muted tabular-nums">
+									{item.doc_id} · {formatWhen(item.completed_at)}
+								</p>
+							</div>
+							<StatusBadge tone="compliant" label="Completed" />
+						</li>
+					{/each}
+				</ul>
+			{/if}
+		</section>
+	</div>
+{:else}
+	<div class="flex min-h-screen flex-col items-center justify-center bg-canvas px-4 py-8">
+		<section class="w-full max-w-md overflow-hidden rounded-xl border border-border bg-surface shadow-[0_1px_2px_rgba(15,23,42,0.05)]">
+			<div class="border-b border-navy-dark bg-navy px-6 py-6 text-white">
+				<BrandLockup
+					variant="white"
+					size="lg"
+					label="TRIPLE M LEARNING · WHS & STAFF TRAINING"
+				/>
+			</div>
+
+			<div class="p-6">
+				<h1 class="font-display text-[24px] font-bold leading-[1.2] tracking-[-0.02em] text-ink">
+					Staff Training Sign-In
+				</h1>
+				<p class="mt-2 text-[14px] leading-[1.5] text-ink-secondary">
+					Enter your Triple M StaffID from your SWP record to start or resume WHS training modules.
+				</p>
+
+				<form class="mt-5 space-y-4" onsubmit={submit}>
+					<div>
+						<label
+							for="staff-id"
+							class="mb-1.5 block text-[12px] font-semibold tracking-[0.02em] text-ink"
+						>
+							StaffID
+						</label>
+						<input
+							id="staff-id"
+							type="text"
+							autocomplete="off"
+							bind:value={staffId}
+							aria-invalid={error ? "true" : undefined}
+							placeholder="Enter your StaffID"
+							class={`field-input h-[44px] font-mono text-[16px] tracking-wide ${error ? "field-input-error" : ""}`}
+						/>
+						{#if error}
+							<p role="alert" class="mt-1.5 text-[12px] font-medium text-critical">
+								{error}
+							</p>
+						{/if}
+					</div>
+
+					<button
+						type="submit"
+						disabled={pending}
+						class="btn btn-primary h-[44px] w-full px-5 text-[14px]"
+					>
+						{#if pending}
+							<Loader2 class="h-4 w-4 animate-spin" strokeWidth={2} aria-hidden="true" />
+							<span>Checking StaffID…</span>
+						{:else}
+							<span>Continue to My Training</span>
+							<ArrowRight class="h-4 w-4" strokeWidth={2} aria-hidden="true" />
+						{/if}
+					</button>
+				</form>
+
+				<div class="mt-5 flex flex-wrap items-center justify-between gap-2 border-t border-border-subtle pt-4 text-[12px] text-ink-muted">
+					<span>Need your StaffID? Ask your supervisor.</span>
+					<a
+						href="/admin/login"
+						class="inline-flex items-center gap-1 font-semibold text-navy-light hover:underline"
+					>
+						<Shield class="h-3.5 w-3.5" strokeWidth={2} aria-hidden="true" />
+						<span>Admin</span>
+					</a>
+				</div>
+			</div>
+		</section>
+	</div>
 {/if}

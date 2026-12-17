@@ -1,6 +1,24 @@
 <script lang="ts">
 	import { onMount } from "svelte";
+	import {
+		AlertTriangle,
+		ArrowLeft,
+		CheckCircle2,
+		LayoutGrid,
+		Loader2,
+		LogOut,
+		Plus,
+		RefreshCw,
+		Save,
+		Settings,
+		Trash2,
+		Wrench,
+	} from "lucide-svelte";
+	import BrandLockup from "$lib/components/BrandLockup.svelte";
+	import Modal from "$lib/components/Modal.svelte";
+	import StatusBadge from "$lib/components/StatusBadge.svelte";
 	import { api } from "$lib/http";
+	import { toast } from "$lib/toast.svelte";
 
 	type ModuleRow = {
 		id: string;
@@ -25,10 +43,11 @@
 		gate_seconds: number;
 		questions: DraftQuestion[];
 	};
+	type AdminTab = "modules" | "exceptions" | "settings" | "maintenance";
 
+	let activeTab = $state<AdminTab>("modules");
 	let ready = $state(false);
 	let error = $state("");
-	let notice = $state("");
 	let videoPath = $state("");
 	let staffBase = $state("");
 	let staffEndpoint = $state("");
@@ -41,6 +60,16 @@
 	let countdown = $state(0);
 	let modules = $state<ModuleRow[]>([]);
 	let exceptions = $state<ExceptionRow[]>([]);
+	let retryingId = $state<string | null>(null);
+	let togglingId = $state<string | null>(null);
+	let savingPath = $state(false);
+	let savingStaffApi = $state(false);
+	let savingMaintenance = $state(false);
+
+	// Modal state for Create / Edit Module
+	let modalOpen = $state(false);
+	let modalError = $state("");
+	let modalPending = $state(false);
 	let docId = $state("");
 	let title = $state("");
 	let workArea = $state("");
@@ -48,6 +77,19 @@
 	let visible = $state(true);
 	let editing = $state<string | null>(null);
 	let segments = $state<DraftSegment[]>([blankSegment()]);
+
+	const openExceptionsCount = $derived(
+		exceptions.filter((item) => !item.resolved_at).length,
+	);
+	const visibleModulesCount = $derived(
+		modules.filter((item) => item.visible).length,
+	);
+	const tabTitle = $derived.by(() => {
+		if (activeTab === "exceptions") return "External Sync Exceptions";
+		if (activeTab === "settings") return "Integrations & Storage";
+		if (activeTab === "maintenance") return "Maintenance & Updates";
+		return "Training Modules";
+	});
 
 	function blankSegment(): DraftSegment {
 		return {
@@ -87,90 +129,29 @@
 	async function savePath(event: Event) {
 		event.preventDefault();
 		error = "";
+		savingPath = true;
 		try {
 			const saved = await api<{ video_base_path: string }>("/api/admin/settings", {
 				method: "PUT",
 				body: JSON.stringify({ video_base_path: videoPath }),
 			});
 			videoPath = saved.video_base_path;
-			notice = "Video folder saved.";
+			toast.push({
+				title: "Video folder saved",
+				subtitle: videoPath || "Updated MP4 base path",
+				tone: "compliant",
+			});
 		} catch (err) {
 			error = err instanceof Error ? err.message : "Could not save the folder";
-		}
-	}
-
-	async function setMaintenance(enabled: boolean) {
-		error = "";
-		try {
-			const saved = await api<{ maintenance: boolean }>("/api/admin/maintenance", {
-				method: "POST",
-				body: JSON.stringify({ enabled }),
-			});
-			maintenance = saved.maintenance;
-			notice = saved.maintenance ? "Maintenance mode is on." : "Maintenance mode is off.";
-			if (!saved.maintenance) {
-				updateLog = "";
-				countdown = 0;
-			}
-		} catch (err) {
-			error = err instanceof Error ? err.message : "Could not change maintenance mode";
-		}
-	}
-
-	async function runUpdate() {
-		error = "";
-		notice = "";
-		updateLog = "";
-		countdown = 0;
-		updating = true;
-		try {
-			const result = await api<{
-				success: boolean;
-				output: string;
-				restarting: boolean;
-				message: string;
-			}>("/api/admin/update", {
-				method: "POST",
-				body: JSON.stringify({ force: forceBuild }),
-			});
-			updateLog = result.output || "";
-			if (result.success && result.restarting) {
-				notice = result.message;
-				await countdownThenReload();
-			} else {
-				error = result.message || "Update failed";
-			}
-		} catch (err) {
-			error = err instanceof Error ? err.message : "Update failed";
 		} finally {
-			updating = false;
-		}
-	}
-
-	async function countdownThenReload() {
-		for (let left = 5; left > 0; left -= 1) {
-			countdown = left;
-			await new Promise((resolve) => setTimeout(resolve, 1000));
-		}
-		countdown = 0;
-		notice = "Waiting for the server…";
-		for (;;) {
-			try {
-				const res = await fetch("/api/health");
-				if (res.ok) {
-					window.location.reload();
-					return;
-				}
-			} catch {
-				// The process is down until the unit or wrapper starts it again.
-			}
-			await new Promise((resolve) => setTimeout(resolve, 1000));
+			savingPath = false;
 		}
 	}
 
 	async function saveStaffApi(event: Event) {
 		event.preventDefault();
 		error = "";
+		savingStaffApi = true;
 		try {
 			const saved = await api<{
 				staff_api_base: string;
@@ -188,38 +169,156 @@
 			staffEndpoint = saved.staff_api_endpoint;
 			staffKeySet = saved.staff_api_key_set;
 			staffKey = "";
-			notice = "Staff API saved.";
+			toast.push({
+				title: "Staff API saved",
+				subtitle: "Lookup settings updated on server.",
+				tone: "compliant",
+			});
 		} catch (err) {
 			error = err instanceof Error ? err.message : "Could not save the Staff API";
+		} finally {
+			savingStaffApi = false;
+		}
+	}
+
+	async function setMaintenance(enabled: boolean) {
+		error = "";
+		savingMaintenance = true;
+		try {
+			const saved = await api<{ maintenance: boolean }>("/api/admin/maintenance", {
+				method: "POST",
+				body: JSON.stringify({ enabled }),
+			});
+			maintenance = saved.maintenance;
+			toast.push({
+				title: saved.maintenance ? "Maintenance mode enabled" : "Maintenance mode disabled",
+				subtitle: saved.maintenance
+					? "Learner portal now displays the maintenance screen."
+					: "Learner portal is live again.",
+				tone: saved.maintenance ? "warning" : "compliant",
+			});
+			if (!saved.maintenance) {
+				updateLog = "";
+				countdown = 0;
+			}
+		} catch (err) {
+			error = err instanceof Error ? err.message : "Could not change maintenance mode";
+		} finally {
+			savingMaintenance = false;
+		}
+	}
+
+	async function runUpdate() {
+		error = "";
+		updateLog = "";
+		countdown = 0;
+		updating = true;
+		try {
+			const result = await api<{
+				success: boolean;
+				output: string;
+				restarting: boolean;
+				message: string;
+			}>("/api/admin/update", {
+				method: "POST",
+				body: JSON.stringify({ force: forceBuild }),
+			});
+			updateLog = result.output || "";
+			if (result.success && result.restarting) {
+				toast.push({
+					title: "Update applied",
+					subtitle: result.message,
+					tone: "info",
+				});
+				await countdownThenReload();
+			} else {
+				error = result.message || "Update failed";
+			}
+		} catch (err) {
+			error = err instanceof Error ? err.message : "Update failed";
+		} finally {
+			updating = false;
+		}
+	}
+
+	async function countdownThenReload() {
+		for (let left = 5; left > 0; left -= 1) {
+			countdown = left;
+			await new Promise((resolve) => setTimeout(resolve, 1000));
+		}
+		countdown = 0;
+		for (;;) {
+			try {
+				const res = await fetch("/api/health");
+				if (res.ok) {
+					window.location.reload();
+					return;
+				}
+			} catch {
+				// Process is restarting
+			}
+			await new Promise((resolve) => setTimeout(resolve, 1000));
 		}
 	}
 
 	async function toggle(item: ModuleRow) {
 		error = "";
+		togglingId = item.id;
 		try {
 			await api(`/api/admin/modules/${item.id}/visible`, {
 				method: "POST",
 				body: JSON.stringify({ visible: !item.visible }),
 			});
 			await load();
+			toast.push({
+				title: item.visible ? "Module hidden" : "Module published",
+				subtitle: `${item.doc_id} · ${item.title}`,
+				tone: "info",
+			});
 		} catch (err) {
 			error = err instanceof Error ? err.message : "Could not update visibility";
+		} finally {
+			togglingId = null;
 		}
 	}
 
 	async function retry(item: ExceptionRow) {
 		error = "";
+		retryingId = item.id;
 		try {
 			await api(`/api/admin/exceptions/${item.id}/retry`, { method: "POST" });
-			notice = "Retry succeeded.";
+			toast.push({
+				title: "Retry succeeded",
+				subtitle: `Resolved ${item.kind} for StaffID ${item.staff_id ?? "—"}`,
+				tone: "compliant",
+			});
 			await load();
 		} catch (err) {
 			error = err instanceof Error ? err.message : "Retry failed";
+		} finally {
+			retryingId = null;
 		}
+	}
+
+	function resetForm() {
+		editing = null;
+		docId = "";
+		title = "";
+		workArea = "";
+		filename = "sample.mp4";
+		visible = true;
+		segments = [blankSegment()];
+		modalError = "";
+	}
+
+	function openNewModal() {
+		resetForm();
+		modalOpen = true;
 	}
 
 	async function edit(item: ModuleRow) {
 		error = "";
+		modalError = "";
 		try {
 			const detail = await api<{
 				id: string;
@@ -251,24 +350,16 @@
 					correct_index: question.correct_index,
 				})),
 			}));
+			modalOpen = true;
 		} catch (err) {
 			error = err instanceof Error ? err.message : "Could not open the module";
 		}
 	}
 
-	function resetForm() {
-		editing = null;
-		docId = "";
-		title = "";
-		workArea = "";
-		filename = "sample.mp4";
-		visible = true;
-		segments = [blankSegment()];
-	}
-
 	async function saveModule(event: Event) {
 		event.preventDefault();
-		error = "";
+		modalError = "";
+		modalPending = true;
 		try {
 			await api("/api/admin/modules", {
 				method: "POST",
@@ -285,17 +376,29 @@
 						gate_seconds: Number(segment.gate_seconds),
 						questions: segment.questions.map((question) => ({
 							prompt: question.prompt,
-							choices: question.choices.split(",").map((choice) => choice.trim()).filter(Boolean),
+							choices: question.choices
+								.split(",")
+								.map((choice) => choice.trim())
+								.filter(Boolean),
 							correct_index: Number(question.correct_index),
 						})),
 					})),
 				}),
 			});
-			notice = editing ? "Module updated." : "Module created.";
+			const wasEditing = !!editing;
+			const savedDocId = docId;
+			modalOpen = false;
 			resetForm();
 			await load();
+			toast.push({
+				title: wasEditing ? "Module updated" : "Module created",
+				subtitle: savedDocId,
+				tone: "compliant",
+			});
 		} catch (err) {
-			error = err instanceof Error ? err.message : "Could not save the module";
+			modalError = err instanceof Error ? err.message : "Could not save the module";
+		} finally {
+			modalPending = false;
 		}
 	}
 
@@ -303,164 +406,794 @@
 		await api("/api/admin/logout", { method: "POST" });
 		window.location.href = "/admin/login";
 	}
+
+	function formatShortWhen(iso: string) {
+		return new Date(iso).toLocaleString("en-AU", {
+			dateStyle: "short",
+			timeStyle: "short",
+		});
+	}
 </script>
 
 {#if ready}
-	<div class="flex items-baseline justify-between gap-4">
-		<h1 class="text-3xl font-semibold">Admin</h1>
-		<button type="button" class="text-sm text-paper/70" onclick={() => void logout()}>Log out</button>
-	</div>
-	{#if notice}<p class="mt-3 text-moss">{notice}</p>{/if}
-	{#if error}<p class="mt-3 text-amber">{error}</p>{/if}
+	<div class="flex min-h-screen bg-canvas text-ink">
+		<!-- Fixed 256px White Left Sidebar (Forklift Console Parity) -->
+		<aside class="hidden w-64 shrink-0 flex-col justify-between border-r border-border-subtle bg-surface lg:flex">
+			<div>
+				<div class="flex h-16 flex-col justify-center border-b border-border-subtle px-5">
+					<BrandLockup variant="navy" size="sm" label="WHS ADMIN" />
+				</div>
 
-	<form class="mt-6 rounded-md bg-paper p-4 text-ink" onsubmit={savePath}>
-		<label class="grid gap-1 text-sm font-semibold" for="path">
-			Video folder
-			<input id="path" class="border border-line px-3 py-2 font-normal" bind:value={videoPath} />
-		</label>
-		<button type="submit" class="mt-3 bg-ink px-3 py-2 text-paper">Save folder</button>
-	</form>
+				<div class="p-3">
+					<p class="px-3 pb-1.5 text-[11px] font-semibold uppercase tracking-[0.06em] text-ink-muted">
+						Compliance Portal
+					</p>
+					<nav aria-label="Admin navigation" class="space-y-1">
+						<button
+							type="button"
+							onclick={() => (activeTab = "modules")}
+							class={`btn w-full justify-between px-3 py-2 text-[14px] ${
+								activeTab === "modules"
+									? "border border-navy-tint-border bg-navy-tint font-semibold text-navy shadow-[0_1px_2px_rgba(15,23,42,0.05)]"
+									: "border border-transparent font-medium text-ink-secondary hover:bg-surface-alt hover:text-ink"
+							}`}
+						>
+							<span class="flex items-center gap-2.5">
+								<LayoutGrid class="h-4 w-4 shrink-0" strokeWidth={2} aria-hidden="true" />
+								<span>Modules</span>
+							</span>
+							<span class="rounded-full border border-navy-tint-border bg-surface px-2 py-0.5 font-mono text-[11px] text-navy tabular-nums">
+								{modules.length}
+							</span>
+						</button>
 
-	<form class="mt-4 rounded-md bg-paper p-4 text-ink" onsubmit={saveStaffApi}>
-		<h2 class="text-lg font-semibold">Staff API</h2>
-		<p class="mt-1 text-sm text-ink/70">
-			Used to check a StaffID. The key is saved on the server and is not shown again.
-		</p>
-		<label class="mt-3 grid gap-1 text-sm font-semibold" for="staff-base">
-			Base URL
-			<input id="staff-base" class="border border-line px-3 py-2 font-normal" bind:value={staffBase} />
-		</label>
-		<label class="mt-3 grid gap-1 text-sm font-semibold" for="staff-endpoint">
-			Endpoint
-			<input id="staff-endpoint" class="border border-line px-3 py-2 font-normal" bind:value={staffEndpoint} />
-		</label>
-		<label class="mt-3 grid gap-1 text-sm font-semibold" for="staff-key">
-			API key
-			<input
-				id="staff-key"
-				class="border border-line px-3 py-2 font-normal"
-				type="password"
-				autocomplete="off"
-				bind:value={staffKey}
-				placeholder={staffKeySet ? "Saved. Enter a new key to replace it." : "Required before live lookup"}
-			/>
-		</label>
-		{#if staffKeySet}
-			<p class="mt-2 text-sm">A key is saved.</p>
-		{/if}
-		<button type="submit" class="mt-3 bg-ink px-3 py-2 text-paper">Save Staff API</button>
-	</form>
+						<button
+							type="button"
+							onclick={() => (activeTab = "exceptions")}
+							class={`btn w-full justify-between px-3 py-2 text-[14px] ${
+								activeTab === "exceptions"
+									? "border border-navy-tint-border bg-navy-tint font-semibold text-navy shadow-[0_1px_2px_rgba(15,23,42,0.05)]"
+									: "border border-transparent font-medium text-ink-secondary hover:bg-surface-alt hover:text-ink"
+							}`}
+						>
+							<span class="flex items-center gap-2.5">
+								<AlertTriangle class="h-4 w-4 shrink-0" strokeWidth={2} aria-hidden="true" />
+								<span>Exceptions</span>
+							</span>
+							<span
+								class={`rounded-full border px-2 py-0.5 font-mono text-[11px] tabular-nums ${
+									openExceptionsCount > 0
+										? "border-critical-border bg-critical-bg text-critical"
+										: "border-border-subtle bg-surface-alt text-ink-muted"
+								}`}
+							>
+								{openExceptionsCount}
+							</span>
+						</button>
 
-	<section class="mt-4 rounded-md bg-paper p-4 text-ink">
-		<h2 class="text-lg font-semibold">Maintenance</h2>
-		<label class="mt-3 flex items-center gap-2 text-sm font-semibold" for="maintenance">
-			<input
-				id="maintenance"
-				type="checkbox"
-				checked={maintenance}
-				disabled={updating}
-				onchange={() => void setMaintenance(!maintenance)}
-			/>
-			Maintenance mode
-		</label>
-		{#if maintenance}
-			<label class="mt-3 flex items-center gap-2 text-sm" for="force-build">
-				<input id="force-build" type="checkbox" bind:checked={forceBuild} disabled={updating} />
-				Force npm install and cargo build
-			</label>
-			<button
-				type="button"
-				class="mt-3 bg-ink px-3 py-2 text-paper disabled:opacity-60"
-				onclick={() => void runUpdate()}
-				disabled={updating}
-			>
-				{updating ? "Running…" : "Pull, Build & Restart"}
-			</button>
-			{#if updating}
-				<p class="mt-3 text-sm">Running. The log appears here when the update finishes.</p>
-			{/if}
-			{#if countdown > 0}
-				<p class="mt-3 text-sm">Reloading in {countdown}s.</p>
-			{/if}
-			{#if updateLog}
-				<pre class="mt-3 max-h-80 overflow-auto whitespace-pre-wrap border border-line bg-floor p-3 text-xs text-paper">{updateLog}</pre>
-			{/if}
-		{/if}
-	</section>
+						<button
+							type="button"
+							onclick={() => (activeTab = "settings")}
+							class={`btn w-full justify-between px-3 py-2 text-[14px] ${
+								activeTab === "settings"
+									? "border border-navy-tint-border bg-navy-tint font-semibold text-navy shadow-[0_1px_2px_rgba(15,23,42,0.05)]"
+									: "border border-transparent font-medium text-ink-secondary hover:bg-surface-alt hover:text-ink"
+							}`}
+						>
+							<span class="flex items-center gap-2.5">
+								<Settings class="h-4 w-4 shrink-0" strokeWidth={2} aria-hidden="true" />
+								<span>Integrations</span>
+							</span>
+						</button>
 
-	<h2 class="mt-8 text-xl font-semibold">Exceptions</h2>
-	{#if exceptions.length === 0}
-		<p class="mt-2 text-paper/70">No exceptions.</p>
-	{/if}
-	<ul class="mt-3 grid gap-2">
-		{#each exceptions as item}
-			<li class="rounded-md border border-white/10 px-3 py-3">
-				<p class="text-sm text-paper/60">{item.kind} · {item.staff_id ?? "—"} · {item.resolved_at ? "resolved" : "open"}</p>
-				<p class="mt-1">{item.message}</p>
-				{#if !item.resolved_at}
-					<button type="button" class="mt-2 bg-amber px-3 py-1 font-semibold text-ink" onclick={() => void retry(item)}>
-						Retry
+						<button
+							type="button"
+							onclick={() => (activeTab = "maintenance")}
+							class={`btn w-full justify-between px-3 py-2 text-[14px] ${
+								activeTab === "maintenance"
+									? "border border-navy-tint-border bg-navy-tint font-semibold text-navy shadow-[0_1px_2px_rgba(15,23,42,0.05)]"
+									: "border border-transparent font-medium text-ink-secondary hover:bg-surface-alt hover:text-ink"
+							}`}
+						>
+							<span class="flex items-center gap-2.5">
+								<Wrench class="h-4 w-4 shrink-0" strokeWidth={2} aria-hidden="true" />
+								<span>Maintenance</span>
+							</span>
+							{#if maintenance}
+								<span class="rounded-full border border-warning-border bg-warning-bg px-2 py-0.5 text-[10px] font-bold uppercase text-warning">
+									On
+								</span>
+							{/if}
+						</button>
+					</nav>
+				</div>
+			</div>
+
+			<div class="border-t border-border-subtle p-3">
+				<a href="/" class="btn btn-secondary h-[36px] w-full px-3 text-[12px]">
+					<ArrowLeft class="h-3.5 w-3.5" strokeWidth={2} aria-hidden="true" />
+					<span>Staff Training Portal</span>
+				</a>
+			</div>
+		</aside>
+
+		<div class="flex min-w-0 flex-1 flex-col">
+			<!-- Sticky 64px Top Action Bar -->
+			<header class="sticky top-0 z-20 flex h-16 shrink-0 items-center justify-between gap-3 border-b border-border-subtle bg-surface px-4 sm:px-6">
+				<div class="flex min-w-0 items-center gap-3">
+					<div class="lg:hidden">
+						<BrandLockup variant="navy" size="sm" label="" />
+					</div>
+					<h1 class="truncate font-display text-[18px] font-bold tracking-[-0.02em] text-ink sm:text-[20px]">
+						{tabTitle}
+					</h1>
+				</div>
+
+				<div class="flex shrink-0 items-center gap-2">
+					<button
+						type="button"
+						onclick={openNewModal}
+						class="btn btn-primary h-[36px] px-3.5 text-[12px]"
+					>
+						<Plus class="h-4 w-4" strokeWidth={2} aria-hidden="true" />
+						<span>New Module</span>
 					</button>
-				{/if}
-			</li>
-		{/each}
-	</ul>
-
-	<h2 class="mt-8 text-xl font-semibold">Modules</h2>
-	<ul class="mt-3 grid gap-2">
-		{#each modules as item}
-			<li class="flex flex-wrap items-center justify-between gap-3 rounded-md bg-paper px-3 py-3 text-ink">
-				<div>
-					<p class="font-semibold">{item.title}</p>
-					<p class="text-sm text-ink/70">{item.doc_id} · {item.work_area ?? "All areas"} · {item.video_filename}</p>
-				</div>
-				<div class="flex gap-2">
-					<button type="button" class="border border-line px-3 py-1" onclick={() => void edit(item)}>Edit</button>
-					<button type="button" class="bg-ink px-3 py-1 text-paper" onclick={() => void toggle(item)}>
-						{item.visible ? "Hide" : "Show"}
+					<button
+						type="button"
+						onclick={() => void logout()}
+						class="btn btn-ghost h-[36px] px-3 text-[12px]"
+					>
+						<LogOut class="h-3.5 w-3.5" strokeWidth={2} aria-hidden="true" />
+						<span>Log Out</span>
 					</button>
 				</div>
-			</li>
-		{/each}
-	</ul>
+			</header>
 
-	<form class="mt-8 grid gap-3 rounded-md border border-white/10 p-4" onsubmit={saveModule}>
-		<h2 class="text-xl font-semibold">{editing ? "Edit module" : "New module"}</h2>
-		<label class="grid gap-1 text-sm">DocID <input class="border border-line bg-paper px-2 py-1 text-ink" bind:value={docId} /></label>
-		<label class="grid gap-1 text-sm">Title <input class="border border-line bg-paper px-2 py-1 text-ink" bind:value={title} /></label>
-		<label class="grid gap-1 text-sm">Work area (blank = all) <input class="border border-line bg-paper px-2 py-1 text-ink" bind:value={workArea} /></label>
-		<label class="grid gap-1 text-sm">MP4 file name <input class="border border-line bg-paper px-2 py-1 text-ink" bind:value={filename} /></label>
-		<label class="flex items-center gap-2 text-sm"><input type="checkbox" bind:checked={visible} /> Visible</label>
-		{#each segments as segment, sIndex}
-			<fieldset class="grid gap-2 border border-white/10 p-3">
-				<legend class="px-1 text-sm">Segment {sIndex + 1}</legend>
-				<input class="border border-line bg-paper px-2 py-1 text-ink" placeholder="Title" bind:value={segment.title} />
-				<div class="flex gap-2">
-					<label class="text-sm">Start <input class="w-24 border border-line bg-paper px-2 py-1 text-ink" type="number" step="0.1" bind:value={segment.start_seconds} /></label>
-					<label class="text-sm">Gate <input class="w-24 border border-line bg-paper px-2 py-1 text-ink" type="number" step="0.1" bind:value={segment.gate_seconds} /></label>
-				</div>
-				{#each segment.questions as question}
-					<input class="border border-line bg-paper px-2 py-1 text-ink" placeholder="Question" bind:value={question.prompt} />
-					<input class="border border-line bg-paper px-2 py-1 text-ink" placeholder="Choices, comma separated" bind:value={question.choices} />
-					<label class="text-sm">Correct index <input class="w-20 border border-line bg-paper px-2 py-1 text-ink" type="number" bind:value={question.correct_index} /></label>
-				{/each}
+			<!-- Tablet Section Tabs (<1024px) -->
+			<div class="flex gap-1.5 overflow-x-auto border-b border-border-subtle bg-surface px-4 py-2 lg:hidden">
 				<button
 					type="button"
-					class="w-fit text-sm text-amber"
-					onclick={() => segment.questions.push({ prompt: "", choices: "", correct_index: 0 })}
+					onclick={() => (activeTab = "modules")}
+					class={`btn h-[36px] px-3 text-[12px] whitespace-nowrap ${
+						activeTab === "modules"
+							? "border border-navy-tint-border bg-navy-tint text-navy"
+							: "btn-secondary"
+					}`}
 				>
-					Add question
+					Modules ({modules.length})
 				</button>
-			</fieldset>
-		{/each}
-		<button type="button" class="w-fit text-sm text-amber" onclick={() => segments.push(blankSegment())}>
-			Add segment
-		</button>
-		<div class="flex gap-2">
-			<button type="submit" class="bg-amber px-4 py-2 font-semibold text-ink">Save module</button>
-			{#if editing}
-				<button type="button" class="px-4 py-2" onclick={resetForm}>Cancel edit</button>
-			{/if}
+				<button
+					type="button"
+					onclick={() => (activeTab = "exceptions")}
+					class={`btn h-[36px] px-3 text-[12px] whitespace-nowrap ${
+						activeTab === "exceptions"
+							? "border border-navy-tint-border bg-navy-tint text-navy"
+							: "btn-secondary"
+					}`}
+				>
+					Exceptions ({openExceptionsCount})
+				</button>
+				<button
+					type="button"
+					onclick={() => (activeTab = "settings")}
+					class={`btn h-[36px] px-3 text-[12px] whitespace-nowrap ${
+						activeTab === "settings"
+							? "border border-navy-tint-border bg-navy-tint text-navy"
+							: "btn-secondary"
+					}`}
+				>
+					Integrations
+				</button>
+				<button
+					type="button"
+					onclick={() => (activeTab = "maintenance")}
+					class={`btn h-[36px] px-3 text-[12px] whitespace-nowrap ${
+						activeTab === "maintenance"
+							? "border border-navy-tint-border bg-navy-tint text-navy"
+							: "btn-secondary"
+					}`}
+				>
+					Maintenance
+				</button>
+			</div>
+
+			<main class="flex-1 space-y-5 p-4 sm:p-6">
+				{#if error}
+					<div
+						role="alert"
+						class="flex items-center justify-between gap-3 rounded-lg border border-critical-border bg-critical-bg px-4 py-3 text-[13px] font-medium text-critical"
+					>
+						<span>{error}</span>
+						<button type="button" onclick={() => (error = "")} class="text-xs underline">
+							Dismiss
+						</button>
+					</div>
+				{/if}
+
+				{#if activeTab === "modules"}
+					{#if modules.length === 0}
+						<div class="card-surface flex flex-wrap items-center justify-between gap-4 border-border p-6">
+							<div>
+								<p class="font-display text-[16px] font-semibold text-ink">No training modules yet</p>
+								<p class="mt-0.5 text-[13px] text-ink-secondary">
+									Create your first SWP video module and add quiz checkpoints.
+								</p>
+							</div>
+							<button type="button" onclick={openNewModal} class="btn btn-primary h-[36px] px-4 text-[12px]">
+								<Plus class="h-4 w-4" strokeWidth={2} aria-hidden="true" />
+								<span>New Module</span>
+							</button>
+						</div>
+					{:else}
+						<div class="overflow-hidden rounded-lg border border-border bg-surface">
+							<div class="overflow-x-auto">
+								<table class="w-full border-collapse text-left">
+									<thead>
+										<tr class="border-b border-border bg-surface-alt text-[12px] font-semibold text-ink-secondary">
+											<th class="px-4 py-2.5">DocID</th>
+											<th class="px-4 py-2.5">Module Title</th>
+											<th class="px-4 py-2.5">Work Area</th>
+											<th class="px-4 py-2.5">Video File</th>
+											<th class="px-4 py-2.5">Status</th>
+											<th class="px-4 py-2.5 text-right">Actions</th>
+										</tr>
+									</thead>
+									<tbody class="divide-y divide-border-subtle text-[13px]">
+										{#each modules as item, idx}
+											<tr class={`${idx % 2 === 1 ? "bg-canvas" : "bg-surface"} h-[40px] hover:bg-navy-tint`}>
+												<td class="whitespace-nowrap px-4 py-2 font-mono font-medium text-navy">
+													{item.doc_id}
+												</td>
+												<td class="px-4 py-2 font-medium text-ink">{item.title}</td>
+												<td class="px-4 py-2 text-ink-secondary">
+													{item.work_area ?? "All areas"}
+												</td>
+												<td class="px-4 py-2 font-mono text-[12px] text-ink-muted">
+													{item.video_filename}
+												</td>
+												<td class="px-4 py-2">
+													<StatusBadge
+														tone={item.visible ? "compliant" : "pending"}
+														label={item.visible ? "Visible" : "Hidden"}
+													/>
+												</td>
+												<td class="whitespace-nowrap px-4 py-2 text-right">
+													<button
+														type="button"
+														onclick={() => void edit(item)}
+														class="btn btn-secondary mr-1.5 h-[32px] px-2.5 text-[12px]"
+													>
+														Edit
+													</button>
+													<button
+														type="button"
+														disabled={togglingId === item.id}
+														onclick={() => void toggle(item)}
+														class={`btn h-[32px] px-2.5 text-[12px] ${
+															item.visible ? "btn-secondary" : "btn-primary"
+														}`}
+													>
+														{item.visible ? "Hide" : "Show"}
+													</button>
+												</td>
+											</tr>
+										{/each}
+									</tbody>
+								</table>
+							</div>
+						</div>
+					{/if}
+				{:else if activeTab === "exceptions"}
+					{#if exceptions.length === 0}
+						<div class="card-surface flex items-center gap-3 border-border p-6">
+							<CheckCircle2 class="h-6 w-6 shrink-0 text-compliant" strokeWidth={2} aria-hidden="true" />
+							<div>
+								<p class="font-display text-[16px] font-semibold text-ink">
+									No external sync exceptions
+								</p>
+								<p class="mt-0.5 text-[13px] text-ink-secondary">
+									All SWP updates and FileHold uploads are clear.
+								</p>
+							</div>
+						</div>
+					{:else}
+						<div class="overflow-hidden rounded-lg border border-border bg-surface">
+							<div class="overflow-x-auto">
+								<table class="w-full border-collapse text-left">
+									<thead>
+										<tr class="border-b border-border bg-surface-alt text-[12px] font-semibold text-ink-secondary">
+											<th class="px-4 py-2.5">Kind</th>
+											<th class="px-4 py-2.5">StaffID</th>
+											<th class="px-4 py-2.5">Created</th>
+											<th class="px-4 py-2.5">Message</th>
+											<th class="px-4 py-2.5">Status</th>
+											<th class="px-4 py-2.5 text-right">Action</th>
+										</tr>
+									</thead>
+									<tbody class="divide-y divide-border-subtle text-[13px]">
+										{#each exceptions as item, idx}
+											<tr class={`${idx % 2 === 1 ? "bg-canvas" : "bg-surface"} h-[40px] hover:bg-navy-tint`}>
+												<td class="whitespace-nowrap px-4 py-2 font-mono text-ink">
+													{item.kind}
+												</td>
+												<td class="whitespace-nowrap px-4 py-2 font-mono text-ink">
+													{item.staff_id ?? "—"}
+												</td>
+												<td class="whitespace-nowrap px-4 py-2 text-[12px] text-ink-muted tabular-nums">
+													{formatShortWhen(item.created_at)}
+												</td>
+												<td class="px-4 py-2 text-ink-secondary">{item.message}</td>
+												<td class="px-4 py-2">
+													<StatusBadge
+														tone={item.resolved_at ? "compliant" : "critical"}
+														label={item.resolved_at ? "Resolved" : "Open"}
+													/>
+												</td>
+												<td class="whitespace-nowrap px-4 py-2 text-right">
+													{#if !item.resolved_at}
+														<button
+															type="button"
+															disabled={retryingId === item.id}
+															onclick={() => void retry(item)}
+															class="btn btn-primary h-[32px] px-3 text-[12px]"
+														>
+															{#if retryingId === item.id}
+																<Loader2 class="h-3.5 w-3.5 animate-spin" strokeWidth={2} aria-hidden="true" />
+																<span>Retrying…</span>
+															{:else}
+																<RefreshCw class="h-3.5 w-3.5" strokeWidth={2} aria-hidden="true" />
+																<span>Retry</span>
+															{/if}
+														</button>
+													{:else}
+														<span class="text-[12px] text-ink-muted">—</span>
+													{/if}
+												</td>
+											</tr>
+										{/each}
+									</tbody>
+								</table>
+							</div>
+						</div>
+					{/if}
+				{:else if activeTab === "settings"}
+					<div class="grid grid-cols-1 gap-5 lg:grid-cols-2">
+						<form class="card-surface space-y-4 border-border p-5" onsubmit={savePath}>
+							<div>
+								<h2 class="font-display text-[16px] font-semibold text-ink">Video Storage Folder</h2>
+								<p class="mt-0.5 text-[13px] text-ink-secondary">
+									Base folder outside the repo where MP4 training videos live.
+								</p>
+							</div>
+							<div>
+								<label for="path" class="mb-1 block text-[12px] font-semibold text-ink">
+									Video Base Path
+								</label>
+								<input
+									id="path"
+									type="text"
+									bind:value={videoPath}
+									class="field-input h-[40px] font-mono text-[13px]"
+								/>
+							</div>
+							<button
+								type="submit"
+								disabled={savingPath}
+								class="btn btn-primary h-[36px] px-4 text-[12px]"
+							>
+								<Save class="h-3.5 w-3.5" strokeWidth={2} aria-hidden="true" />
+								<span>{savingPath ? "Saving…" : "Save Folder"}</span>
+							</button>
+						</form>
+
+						<form class="card-surface space-y-4 border-border p-5" onsubmit={saveStaffApi}>
+							<div class="flex items-start justify-between gap-2">
+								<div>
+									<h2 class="font-display text-[16px] font-semibold text-ink">Staff API</h2>
+									<p class="mt-0.5 text-[13px] text-ink-secondary">
+										Used to verify StaffIDs. Saved keys are not displayed again.
+									</p>
+								</div>
+								{#if staffKeySet}
+									<StatusBadge tone="compliant" label="Key Saved" />
+								{:else}
+									<StatusBadge tone="warning" label="No Key" />
+								{/if}
+							</div>
+
+							<div>
+								<label for="staff-base" class="mb-1 block text-[12px] font-semibold text-ink">
+									Base URL
+								</label>
+								<input
+									id="staff-base"
+									type="text"
+									bind:value={staffBase}
+									class="field-input h-[40px] text-[13px]"
+								/>
+							</div>
+
+							<div>
+								<label for="staff-endpoint" class="mb-1 block text-[12px] font-semibold text-ink">
+									Endpoint
+								</label>
+								<input
+									id="staff-endpoint"
+									type="text"
+									bind:value={staffEndpoint}
+									class="field-input h-[40px] text-[13px]"
+								/>
+							</div>
+
+							<div>
+								<label for="staff-key" class="mb-1 block text-[12px] font-semibold text-ink">
+									API Key
+								</label>
+								<input
+									id="staff-key"
+									type="password"
+									autocomplete="off"
+									bind:value={staffKey}
+									placeholder={staffKeySet ? "Saved. Enter a new key to replace it." : "Required before live lookup"}
+									class="field-input h-[40px] text-[13px]"
+								/>
+							</div>
+
+							<button
+								type="submit"
+								disabled={savingStaffApi}
+								class="btn btn-primary h-[36px] px-4 text-[12px]"
+							>
+								<Save class="h-3.5 w-3.5" strokeWidth={2} aria-hidden="true" />
+								<span>{savingStaffApi ? "Saving…" : "Save Staff API"}</span>
+							</button>
+						</form>
+					</div>
+				{:else}
+					<!-- Maintenance & Updates -->
+					<section class="card-surface max-w-2xl space-y-4 border-border p-5">
+						<div class="flex flex-wrap items-start justify-between gap-3">
+							<div>
+								<h2 class="font-display text-[16px] font-semibold text-ink">
+									Maintenance &amp; Remote Update
+								</h2>
+								<p class="mt-0.5 text-[13px] text-ink-secondary">
+									Turn on maintenance mode to pause learner access before running a pull, build, and restart.
+								</p>
+							</div>
+							<StatusBadge
+								tone={maintenance ? "warning" : "compliant"}
+								label={maintenance ? "Maintenance On" : "Portal Live"}
+							/>
+						</div>
+
+						<label class="flex cursor-pointer items-center gap-2.5 rounded-md border border-border-subtle bg-canvas px-3.5 py-2.5 text-[14px] font-semibold text-ink">
+							<input
+								id="maintenance"
+								type="checkbox"
+								checked={maintenance}
+								disabled={updating || savingMaintenance}
+								onchange={() => void setMaintenance(!maintenance)}
+								class="h-4 w-4 accent-navy"
+							/>
+							<span>Enable maintenance mode</span>
+						</label>
+
+						{#if maintenance}
+							<div class="space-y-4 border-t border-border-subtle pt-4">
+								<label class="flex cursor-pointer items-center gap-2.5 text-[13px] text-ink-secondary">
+									<input
+										id="force-build"
+										type="checkbox"
+										bind:checked={forceBuild}
+										disabled={updating}
+										class="h-4 w-4 accent-navy"
+									/>
+									<span>Force <code class="font-mono text-[12px]">npm install</code> and <code class="font-mono text-[12px]">cargo build</code></span>
+								</label>
+
+								<button
+									type="button"
+									onclick={() => void runUpdate()}
+									disabled={updating}
+									class="btn btn-primary h-[36px] px-4 text-[12px]"
+								>
+									{#if updating}
+										<Loader2 class="h-4 w-4 animate-spin" strokeWidth={2} aria-hidden="true" />
+										<span>Running Update…</span>
+									{:else}
+										<RefreshCw class="h-4 w-4" strokeWidth={2} aria-hidden="true" />
+										<span>Pull, Build &amp; Restart</span>
+									{/if}
+								</button>
+
+								{#if updating}
+									<p class="text-[13px] text-ink-secondary">
+										Running update commands. Output will appear below when complete.
+									</p>
+								{/if}
+
+								{#if countdown > 0}
+									<div class="rounded-md border border-info-border bg-info-bg px-3.5 py-2.5 text-[13px] font-medium text-info tabular-nums">
+										Server restarting. Reloading in {countdown}s…
+									</div>
+								{/if}
+
+								{#if updateLog}
+									<pre class="max-h-80 overflow-auto whitespace-pre-wrap rounded-md border border-navy-dark bg-navy-dark p-3.5 font-mono text-[12px] text-industrial-grey">{updateLog}</pre>
+								{/if}
+							</div>
+						{/if}
+					</section>
+				{/if}
+			</main>
+
+			<!-- 32px Deep Command Navy Telemetry Footer Bar -->
+			<footer class="flex h-8 shrink-0 items-center justify-between bg-navy-dark px-4 text-[11px] text-industrial-grey tabular-nums">
+				<div class="flex items-center gap-3">
+					<span class="inline-flex items-center gap-1.5">
+						<span class="h-2 w-2 rounded-full bg-compliant"></span>
+						<span>{modules.length} Modules</span>
+					</span>
+					<span class="text-silver">·</span>
+					<span>{visibleModulesCount} Visible</span>
+					<span class="text-silver">·</span>
+					<span class={openExceptionsCount > 0 ? "font-semibold text-alert-yellow" : ""}>
+						{openExceptionsCount} Open {openExceptionsCount === 1 ? "Exception" : "Exceptions"}
+					</span>
+					{#if maintenance}
+						<span class="text-silver">·</span>
+						<span class="font-semibold text-alert-yellow">Maintenance Active</span>
+					{/if}
+				</div>
+				<div class="hidden items-center gap-2 text-silver sm:flex">
+					<kbd class="rounded bg-white/10 px-1.5 py-0.5 font-mono text-[10px] text-industrial-grey">Esc</kbd>
+					<span>Close modal</span>
+				</div>
+			</footer>
 		</div>
-	</form>
+	</div>
+
+	<!-- Create / Edit Module Modal -->
+	<Modal
+		open={modalOpen}
+		title={editing ? `Edit Module · ${docId || "Module"}` : "Create Training Module"}
+		onclose={() => {
+			modalOpen = false;
+			resetForm();
+		}}
+	>
+		<form id="module-modal-form" class="space-y-4" onsubmit={saveModule}>
+			{#if modalError}
+				<div
+					role="alert"
+					tabindex="-1"
+					class="rounded-md border border-critical-border bg-critical-bg px-3.5 py-2.5 text-[13px] font-medium text-critical"
+				>
+					{modalError}
+				</div>
+			{/if}
+
+			<div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+				<div>
+					<label for="m-docid" class="mb-1 block text-[12px] font-semibold text-ink">
+						DocID
+					</label>
+					<input
+						id="m-docid"
+						type="text"
+						bind:value={docId}
+						class="field-input h-[40px] font-mono text-[13px]"
+					/>
+				</div>
+				<div>
+					<label for="m-area" class="mb-1 block text-[12px] font-semibold text-ink">
+						Work Area (blank = all)
+					</label>
+					<input
+						id="m-area"
+						type="text"
+						bind:value={workArea}
+						class="field-input h-[40px] text-[13px]"
+					/>
+				</div>
+			</div>
+
+			<div>
+				<label for="m-title" class="mb-1 block text-[12px] font-semibold text-ink">
+					Module Title
+				</label>
+				<input
+					id="m-title"
+					type="text"
+					bind:value={title}
+					class="field-input h-[40px] text-[13px]"
+				/>
+			</div>
+
+			<div class="grid grid-cols-1 items-end gap-3 sm:grid-cols-2">
+				<div>
+					<label for="m-file" class="mb-1 block text-[12px] font-semibold text-ink">
+						MP4 Filename
+					</label>
+					<input
+						id="m-file"
+						type="text"
+						bind:value={filename}
+						class="field-input h-[40px] font-mono text-[13px]"
+					/>
+				</div>
+				<label class="flex h-[40px] cursor-pointer items-center gap-2 rounded-md border border-border-subtle bg-canvas px-3 text-[13px] font-semibold text-ink">
+					<input type="checkbox" bind:checked={visible} class="h-4 w-4 accent-navy" />
+					<span>Visible in Staff Catalog</span>
+				</label>
+			</div>
+
+			<div class="space-y-3 border-t border-border-subtle pt-4">
+				<div class="flex items-center justify-between">
+					<h3 class="font-display text-[14px] font-semibold text-ink">
+						Segments &amp; Quiz Checkpoints
+					</h3>
+					<button
+						type="button"
+						onclick={() => segments.push(blankSegment())}
+						class="btn btn-secondary h-[32px] px-2.5 text-[12px]"
+					>
+						<Plus class="h-3.5 w-3.5" strokeWidth={2} aria-hidden="true" />
+						<span>Add Segment</span>
+					</button>
+				</div>
+
+				{#each segments as segment, sIndex}
+					<fieldset class="space-y-3 rounded-lg border border-border bg-canvas p-3.5">
+						<div class="flex items-center justify-between gap-2">
+							<legend class="text-[12px] font-bold uppercase tracking-[0.04em] text-navy">
+								Segment {sIndex + 1}
+							</legend>
+							{#if segments.length > 1}
+								<button
+									type="button"
+									onclick={() => segments.splice(sIndex, 1)}
+									aria-label={`Remove segment ${sIndex + 1}`}
+									class="btn btn-ghost h-7 px-2 text-[11px] text-critical"
+								>
+									<Trash2 class="h-3.5 w-3.5" strokeWidth={2} aria-hidden="true" />
+									<span>Remove</span>
+								</button>
+							{/if}
+						</div>
+
+						<div class="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+							<div class="sm:col-span-1">
+								<label for={`seg-title-${sIndex}`} class="mb-1 block text-[11px] font-semibold text-ink-secondary">
+									Title
+								</label>
+								<input
+									id={`seg-title-${sIndex}`}
+									type="text"
+									bind:value={segment.title}
+									class="field-input h-[36px] text-[13px]"
+								/>
+							</div>
+							<div>
+								<label for={`seg-start-${sIndex}`} class="mb-1 block text-[11px] font-semibold text-ink-secondary">
+									Start (s)
+								</label>
+								<input
+									id={`seg-start-${sIndex}`}
+									type="number"
+									step="0.1"
+									bind:value={segment.start_seconds}
+									class="field-input h-[36px] font-mono text-[13px]"
+								/>
+							</div>
+							<div>
+								<label for={`seg-cp-${sIndex}`} class="mb-1 block text-[11px] font-semibold text-ink-secondary">
+									Checkpoint (s)
+								</label>
+								<input
+									id={`seg-cp-${sIndex}`}
+									type="number"
+									step="0.1"
+									bind:value={segment.gate_seconds}
+									class="field-input h-[36px] font-mono text-[13px]"
+								/>
+							</div>
+						</div>
+
+						<div class="space-y-2 border-t border-border-subtle pt-2.5">
+							{#each segment.questions as question, qIndex}
+								<div class="space-y-2 rounded-md border border-border-subtle bg-surface p-2.5">
+									<div class="flex items-center justify-between gap-2">
+										<span class="text-[11px] font-semibold text-ink-muted">
+											Question {qIndex + 1}
+										</span>
+										{#if segment.questions.length > 1}
+											<button
+												type="button"
+												onclick={() => segment.questions.splice(qIndex, 1)}
+												class="text-[11px] font-semibold text-critical hover:underline"
+											>
+												Remove
+											</button>
+										{/if}
+									</div>
+									<div>
+										<label for={`q-p-${sIndex}-${qIndex}`} class="mb-1 block text-[11px] font-semibold text-ink-secondary">
+											Prompt
+										</label>
+										<input
+											id={`q-p-${sIndex}-${qIndex}`}
+											type="text"
+											bind:value={question.prompt}
+											class="field-input h-[36px] text-[13px]"
+										/>
+									</div>
+									<div class="grid grid-cols-1 gap-2 sm:grid-cols-3">
+										<div class="sm:col-span-2">
+											<label for={`q-c-${sIndex}-${qIndex}`} class="mb-1 block text-[11px] font-semibold text-ink-secondary">
+												Choices (comma-separated)
+											</label>
+											<input
+												id={`q-c-${sIndex}-${qIndex}`}
+												type="text"
+												bind:value={question.choices}
+												class="field-input h-[36px] text-[13px]"
+											/>
+										</div>
+										<div>
+											<label for={`q-i-${sIndex}-${qIndex}`} class="mb-1 block text-[11px] font-semibold text-ink-secondary">
+												Correct Index (0-based)
+											</label>
+											<input
+												id={`q-i-${sIndex}-${qIndex}`}
+												type="number"
+												min="0"
+												bind:value={question.correct_index}
+												class="field-input h-[36px] font-mono text-[13px]"
+											/>
+										</div>
+									</div>
+								</div>
+							{/each}
+							<button
+								type="button"
+								onclick={() =>
+									segment.questions.push({ prompt: "", choices: "", correct_index: 0 })}
+								class="text-[12px] font-semibold text-navy-light hover:underline"
+							>
+								+ Add Question
+							</button>
+						</div>
+					</fieldset>
+				{/each}
+			</div>
+		</form>
+
+		{#snippet footer()}
+			<button
+				type="button"
+				onclick={() => {
+					modalOpen = false;
+					resetForm();
+				}}
+				class="btn btn-secondary h-[36px] px-4 text-[12px]"
+			>
+				Cancel
+			</button>
+			<button
+				type="submit"
+				form="module-modal-form"
+				disabled={modalPending}
+				class="btn btn-primary h-[36px] px-4 text-[12px]"
+			>
+				{#if modalPending}
+					<Loader2 class="h-3.5 w-3.5 animate-spin" strokeWidth={2} aria-hidden="true" />
+					<span>Saving…</span>
+				{:else}
+					<span>{editing ? "Save Changes" : "Create Module"}</span>
+				{/if}
+			</button>
+		{/snippet}
+	</Modal>
 {/if}

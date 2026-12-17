@@ -1,6 +1,17 @@
 <script lang="ts">
 	import { page } from "$app/state";
 	import { onMount } from "svelte";
+	import {
+		ArrowLeft,
+		ArrowRight,
+		Info,
+		Loader2,
+		Pause,
+		Play,
+		RotateCcw,
+		RotateCw,
+	} from "lucide-svelte";
+	import StatusBadge, { type StatusTone } from "$lib/components/StatusBadge.svelte";
 	import { api } from "$lib/http";
 	import { formatTime, type AnswerResponse, type PlayState } from "$lib/player";
 	import { loadStaff, type StaffSession } from "$lib/staff";
@@ -11,8 +22,10 @@
 	let play = $state<PlayState | null>(null);
 	let error = $state("");
 	let notice = $state("");
+	let noticeTone = $state<"info" | "compliant" | "critical">("info");
 	let pending = $state(false);
 	let quizOpen = $state(false);
+	let paused = $state(true);
 	let picks = $state<Record<string, number>>({});
 	let current = $state(0);
 	let duration = $state(0);
@@ -20,17 +33,28 @@
 	let lastSave = 0;
 	let started = false;
 
-	let active = $derived(
+	const active = $derived(
 		play?.segments.find((segment) => segment.position === play?.unlocked_segment) ?? null,
 	);
-	let gatesDone = $derived(
+	const gatesDone = $derived(
 		!!play && play.segments.length > 0 && play.unlocked_segment >= play.segments.length,
+	);
+	const totalCheckpoints = $derived(play?.segments.length ?? 0);
+	const completedCheckpoints = $derived(
+		play ? Math.min(play.unlocked_segment, play.segments.length) : 0,
+	);
+	const progressPct = $derived(
+		totalCheckpoints > 0 ? Math.round((completedCheckpoints / totalCheckpoints) * 100) : 0,
 	);
 
 	function allowedTime(): number {
 		if (!play) return 0;
-		if (play.can_seek) return Number.isFinite(duration) && duration > 0 ? duration : Number.POSITIVE_INFINITY;
-		if (!active) return Number.isFinite(duration) && duration > 0 ? duration : Number.POSITIVE_INFINITY;
+		if (play.can_seek) {
+			return Number.isFinite(duration) && duration > 0 ? duration : Number.POSITIVE_INFINITY;
+		}
+		if (!active) {
+			return Number.isFinite(duration) && duration > 0 ? duration : Number.POSITIVE_INFINITY;
+		}
 		return active.gate_seconds;
 	}
 
@@ -146,7 +170,8 @@
 		if (!play || !active || !staff) return;
 		for (const question of active.questions) {
 			if (picks[question.id] === undefined) {
-				notice = "Answer every question.";
+				noticeTone = "critical";
+				notice = "Answer every question before submitting this checkpoint.";
 				return;
 			}
 		}
@@ -164,9 +189,10 @@
 					})),
 				}),
 			});
-			const gateAt = active.gate_seconds;
+			const checkpointAt = active.gate_seconds;
 			const segmentPosition = active.position;
 			if (result.action === "restart") {
+				noticeTone = "critical";
 				notice = "Not passed. This segment will play again from the start. One try left.";
 				play.unlocked_segment = result.unlocked_segment;
 				quizOpen = false;
@@ -181,18 +207,20 @@
 				[String(segmentPosition)]: result.segment_result ?? "cross",
 			};
 			play.unlocked_segment = result.unlocked_segment;
+			noticeTone = result.segment_result === "tick" ? "compliant" : "critical";
 			notice =
 				result.segment_result === "tick"
-					? "Passed."
-					: "Not passed. This segment is marked with a cross. The video can continue.";
+					? "Checkpoint passed. Continuing playback."
+					: "Not passed. This checkpoint is marked with a cross. The video can continue.";
 			quizOpen = false;
 			if (videoEl) {
-				const nextTime = Math.min(videoEl.duration || gateAt, gateAt + 0.05);
-				if (videoEl.currentTime >= gateAt - 0.05) videoEl.currentTime = nextTime;
+				const nextTime = Math.min(videoEl.duration || checkpointAt, checkpointAt + 0.05);
+				if (videoEl.currentTime >= checkpointAt - 0.05) videoEl.currentTime = nextTime;
 				void videoEl.play();
 			}
 		} catch (err) {
-			notice = err instanceof Error ? err.message : "Could not submit the gate";
+			noticeTone = "critical";
+			notice = err instanceof Error ? err.message : "Could not submit this checkpoint";
 		} finally {
 			pending = false;
 		}
@@ -220,126 +248,316 @@
 		}
 	}
 
-	function mark(position: number): string {
+	function segmentStatus(position: number): { tone: StatusTone; label: string } {
 		const result = play?.segment_results[String(position)];
-		if (result === "tick") return "Passed";
-		if (result === "cross") return "Not passed";
-		if (play?.unlocked_segment === position) return "Current";
-		return "Waiting";
+		if (result === "tick") return { tone: "compliant", label: "Passed" };
+		if (result === "cross") return { tone: "critical", label: "Not Passed" };
+		if (play?.unlocked_segment === position) return { tone: "info", label: "Current" };
+		return { tone: "pending", label: "Waiting" };
 	}
 </script>
 
-{#if error}
-	<p class="rounded-md bg-brick/20 px-4 py-3 text-paper">{error}</p>
-{:else if !play}
-	<p class="text-paper/70">{pending ? "Opening module…" : "Loading…"}</p>
-{:else}
-	<p class="text-sm uppercase tracking-wide text-amber">SWP {play.doc_id}</p>
-	<h1 class="mt-1 text-3xl font-semibold tracking-tight">{play.title}</h1>
-	{#if play.can_seek}
-		<p class="mt-2 text-sm text-amber">Admin seek is on. Gate blocking is off for this session.</p>
-	{/if}
+<!-- Sticky 56px Minimal Lesson Header -->
+<header class="sticky top-0 z-20 border-b border-border-subtle bg-surface">
+	<div class="mx-auto flex h-[56px] max-w-4xl items-center justify-between gap-3 px-4">
+		<a href="/modules" class="btn btn-secondary h-[38px] shrink-0 px-3 text-[13px]">
+			<ArrowLeft class="h-4 w-4" strokeWidth={2} aria-hidden="true" />
+			<span>Modules</span>
+		</a>
 
-	<div class="mt-6 overflow-hidden rounded-md bg-black">
-		<video
-			bind:this={videoEl}
-			src={play.video_url}
-			playsinline
-			preload="metadata"
-			class="aspect-video w-full bg-black"
-			onloadedmetadata={onLoaded}
-			ontimeupdate={onTime}
-			onseeking={clampPlayback}
-			onratechange={clampPlayback}
-			onplay={() => {
-				if (quizOpen) videoEl?.pause();
-			}}
-		></video>
-	</div>
-
-	<div class="mt-3 flex flex-wrap items-center gap-2">
-		<button type="button" class="bg-amber px-4 py-2 font-semibold text-ink" onclick={togglePlay}>
-			Play / pause
-		</button>
-		<button type="button" class="border border-white/20 px-3 py-2" onclick={() => skip(-5)}>Back 5s</button>
-		<button type="button" class="border border-white/20 px-3 py-2" onclick={() => skip(5)}>Forward 5s</button>
-		<span class="text-sm text-paper/70">{formatTime(current)} / {formatTime(duration)}</span>
-		{#if play.can_seek}
-			<button type="button" class="border border-amber px-3 py-2 text-amber" onclick={openQuiz}>
-				Show gate quiz
-			</button>
-		{/if}
-	</div>
-	<label class="mt-3 block text-sm text-paper/70">
-		Position
-		<input
-			class="mt-1 w-full accent-amber"
-			type="range"
-			min="0"
-			max={duration || 0}
-			step="0.1"
-			value={current}
-			oninput={onScrub}
-		/>
-	</label>
-
-	{#if notice}
-		<p class="mt-4 rounded-md bg-paper px-4 py-3 text-ink">{notice}</p>
-	{/if}
-
-	{#if quizOpen && active}
-		<form class="mt-4 rounded-md bg-paper p-5 text-ink" onsubmit={(event) => { event.preventDefault(); void submitQuiz(); }}>
-			<p class="text-sm uppercase tracking-wide text-pine">Gate · {active.title}</p>
-			{#each active.questions as question}
-				<fieldset class="mt-4">
-					<legend class="font-semibold">{question.prompt}</legend>
-					<div class="mt-2 grid gap-2">
-						{#each question.choices as choice, index}
-							<label class="flex items-start gap-2">
-								<input
-									type="radio"
-									name={question.id}
-									checked={picks[question.id] === index}
-									onchange={() => {
-										picks[question.id] = index;
-									}}
-								/>
-								<span>{choice}</span>
-							</label>
-						{/each}
-					</div>
-				</fieldset>
-			{/each}
-			<div class="mt-4 flex gap-2">
-				<button type="submit" class="bg-ink px-4 py-2 font-semibold text-paper" disabled={pending}>
-					Submit gate
-				</button>
-				{#if play.can_seek}
-					<button type="button" class="px-4 py-2" onclick={() => (quizOpen = false)}>Close</button>
-				{/if}
+		{#if play}
+			<div class="min-w-0 text-center">
+				<p class="truncate font-mono text-[11px] text-ink-muted">{play.doc_id}</p>
+				<p class="truncate font-display text-[14px] font-semibold text-ink">{play.title}</p>
 			</div>
-		</form>
-	{/if}
 
-	<ol class="mt-6 grid gap-2">
-		{#each play.segments as segment}
-			<li class="flex items-baseline justify-between rounded-md border border-white/10 px-3 py-2">
-				<span>{segment.title}</span>
-				<span class="text-sm text-paper/70">{mark(segment.position)}</span>
-			</li>
-		{/each}
-	</ol>
-
-	<div class="mt-6 flex flex-wrap gap-3">
-		{#if gatesDone}
-			<a class="bg-amber px-4 py-3 font-semibold text-ink" href={`/modules/${play.module_id}/sign`}>
-				Sign and finish
-			</a>
-		{/if}
-		{#if play.has_completion || gatesDone}
-			<button type="button" class="border border-white/20 px-4 py-3" onclick={() => void refresher()} disabled={pending}>
-				Take this refresher again
-			</button>
+			<span class="shrink-0 rounded-full border border-navy-tint-border bg-navy-tint px-3 py-1 font-mono text-[12px] font-semibold text-navy tabular-nums">
+				{#if gatesDone}
+					All {totalCheckpoints} Done
+				{:else}
+					Checkpoint {Math.min(completedCheckpoints + 1, totalCheckpoints)} of {totalCheckpoints}
+				{/if}
+			</span>
 		{/if}
 	</div>
-{/if}
+	<div class="h-1 w-full bg-border-subtle">
+		<div
+			class={`h-full transition-[width] duration-200 ${gatesDone ? "bg-compliant" : "bg-navy"}`}
+			style={`width: ${progressPct}%`}
+		></div>
+	</div>
+</header>
+
+<main class="mx-auto max-w-3xl px-4 py-6">
+	{#if error}
+		<div
+			role="alert"
+			class="card-surface flex flex-wrap items-center justify-between gap-4 border-critical-border bg-critical-bg p-5"
+		>
+			<div>
+				<p class="text-[15px] font-semibold text-critical">Unable to open training module</p>
+				<p class="mt-0.5 text-[13px] text-ink-secondary">{error}</p>
+			</div>
+			<a href="/modules" class="btn btn-secondary h-[44px] px-4 text-[14px]">Back to Modules</a>
+		</div>
+	{:else if !play}
+		<div class="space-y-4">
+			<div class="card-surface p-4">
+				<div class="skeleton aspect-video w-full rounded-lg"></div>
+				<div class="mt-4 flex gap-2">
+					<div class="skeleton h-[44px] w-32"></div>
+					<div class="skeleton h-[44px] w-24"></div>
+				</div>
+			</div>
+		</div>
+	{:else}
+		<div class="space-y-5">
+			{#if play.can_seek}
+				<div class="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-info-border border-l-[3px] border-l-navy bg-info-bg px-4 py-3 text-[14px] text-info">
+					<span class="inline-flex items-center gap-2">
+						<Info class="h-4 w-4 shrink-0" strokeWidth={2} aria-hidden="true" />
+						<span>Admin seek is active. Checkpoint blocking is disabled for this session.</span>
+					</span>
+					{#if active}
+						<button
+							type="button"
+							onclick={openQuiz}
+							class="btn btn-secondary h-[36px] border-info-border px-3 text-[12px] text-navy"
+						>
+							Show Checkpoint Quiz
+						</button>
+					{/if}
+				</div>
+			{/if}
+
+			<!-- Video Stage -->
+			<section class="card-surface border-border p-4 space-y-4">
+				<div class="overflow-hidden rounded-lg bg-black">
+					<video
+						bind:this={videoEl}
+						src={play.video_url}
+						playsinline
+						preload="metadata"
+						class="aspect-video w-full bg-black"
+						onloadedmetadata={onLoaded}
+						ontimeupdate={onTime}
+						onseeking={clampPlayback}
+						onratechange={clampPlayback}
+						onpause={() => {
+							paused = true;
+						}}
+						onplay={() => {
+							paused = false;
+							if (quizOpen) videoEl?.pause();
+						}}
+					></video>
+				</div>
+
+				<!-- Scrubber with visual checkpoint markers -->
+				<div class="space-y-1.5">
+					<div class="relative flex items-center">
+						<input
+							aria-label="Video playback position"
+							class="h-2 w-full cursor-pointer accent-navy"
+							type="range"
+							min="0"
+							max={duration || 0}
+							step="0.1"
+							value={current}
+							oninput={onScrub}
+						/>
+					</div>
+					<div class="flex items-center justify-between font-mono text-[12px] text-ink-muted tabular-nums">
+						<span>{formatTime(current)}</span>
+						<span>{formatTime(duration)}</span>
+					</div>
+				</div>
+
+				<!-- 44px Touch Playback Controls -->
+				<div class="flex flex-wrap items-center justify-between gap-2">
+					<div class="flex flex-wrap items-center gap-2">
+						<button
+							type="button"
+							onclick={togglePlay}
+							disabled={quizOpen}
+							class="btn btn-primary h-[44px] px-4 text-[14px]"
+						>
+							{#if paused}
+								<Play class="h-4 w-4" strokeWidth={2} aria-hidden="true" />
+								<span>Play</span>
+							{:else}
+								<Pause class="h-4 w-4" strokeWidth={2} aria-hidden="true" />
+								<span>Pause</span>
+							{/if}
+						</button>
+						<button
+							type="button"
+							onclick={() => skip(-5)}
+							disabled={quizOpen}
+							class="btn btn-secondary h-[44px] px-3.5 text-[14px]"
+						>
+							<RotateCcw class="h-4 w-4" strokeWidth={2} aria-hidden="true" />
+							<span>Back 5s</span>
+						</button>
+						<button
+							type="button"
+							onclick={() => skip(5)}
+							disabled={quizOpen}
+							class="btn btn-secondary h-[44px] px-3.5 text-[14px]"
+						>
+							<RotateCw class="h-4 w-4" strokeWidth={2} aria-hidden="true" />
+							<span>Forward 5s</span>
+						</button>
+					</div>
+
+					<span class="font-mono text-[13px] text-ink-secondary tabular-nums">
+						{formatTime(current)} / {formatTime(duration)}
+					</span>
+				</div>
+			</section>
+
+			{#if notice}
+				<div
+					role="alert"
+					class={`rounded-lg border px-4 py-3 text-[14px] font-medium ${
+						noticeTone === "compliant"
+							? "border-compliant-border bg-compliant-bg text-compliant"
+							: noticeTone === "critical"
+								? "border-critical-border bg-critical-bg text-critical"
+								: "border-info-border bg-info-bg text-info"
+					}`}
+				>
+					{notice}
+				</div>
+			{/if}
+
+			<!-- Quiz Checkpoint Card -->
+			{#if quizOpen && active}
+				<form
+					style="overscroll-behavior: contain;"
+					class="card-surface space-y-5 border-2 border-navy p-5 sm:p-6 shadow-[0_2px_6px_rgba(4,36,100,0.12)]"
+					onsubmit={(event) => {
+						event.preventDefault();
+						void submitQuiz();
+					}}
+				>
+					<div class="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle pb-3">
+						<div>
+							<p class="text-[11px] font-semibold uppercase tracking-[0.06em] text-navy-light">
+								Checkpoint {active.position + 1} of {totalCheckpoints}
+							</p>
+							<h2 class="mt-0.5 font-display text-[18px] font-bold text-ink">
+								{active.title}
+							</h2>
+						</div>
+						<StatusBadge tone="info" label="Quiz Required" />
+					</div>
+
+					{#each active.questions as question, qIndex}
+						<fieldset class="space-y-3">
+							<legend class="font-display text-[16px] font-semibold leading-[1.45] text-ink">
+								{qIndex + 1}. {question.prompt}
+							</legend>
+							<div class="grid gap-2.5 pt-1">
+								{#each question.choices as choice, index}
+									{@const selected = picks[question.id] === index}
+									<label
+										class={`flex min-h-[52px] cursor-pointer items-center gap-3 rounded-lg px-4 py-3 transition-colors duration-150 ${
+											selected
+												? "border-2 border-navy bg-navy-tint text-navy"
+												: "border border-border bg-surface text-ink hover:bg-surface-alt"
+										}`}
+									>
+										<input
+											type="radio"
+											name={question.id}
+											checked={selected}
+											onchange={() => {
+												picks[question.id] = index;
+											}}
+											class="h-4 w-4 shrink-0 accent-navy"
+										/>
+										<span class={`text-[16px] leading-[1.45] ${selected ? "font-medium" : ""}`}>
+											{choice}
+										</span>
+									</label>
+								{/each}
+							</div>
+						</fieldset>
+					{/each}
+
+					<div class="flex flex-wrap items-center justify-between gap-3 border-t border-border-subtle pt-4">
+						<p class="text-[12px] text-ink-muted">
+							Failing a checkpoint restarts this segment with one retry.
+						</p>
+						<div class="flex items-center gap-2">
+							{#if play.can_seek}
+								<button
+									type="button"
+									onclick={() => (quizOpen = false)}
+									class="btn btn-secondary h-[44px] px-4 text-[14px]"
+								>
+									Close
+								</button>
+							{/if}
+							<button
+								type="submit"
+								disabled={pending}
+								class="btn btn-primary h-[44px] px-5 text-[14px]"
+							>
+								{#if pending}
+									<Loader2 class="h-4 w-4 animate-spin" strokeWidth={2} aria-hidden="true" />
+									<span>Checking…</span>
+								{:else}
+									<span>Submit Checkpoint</span>
+								{/if}
+							</button>
+						</div>
+					</div>
+				</form>
+			{/if}
+
+			<!-- Segment Progress List -->
+			<section class="card-surface p-5 space-y-3">
+				<h2 class="font-display text-[16px] font-semibold text-ink">Module Checkpoints</h2>
+				<ol class="divide-y divide-border-subtle">
+					{#each play.segments as segment}
+						{@const status = segmentStatus(segment.position)}
+						<li class="flex flex-wrap items-center justify-between gap-3 py-3">
+							<div class="min-w-0">
+								<p class="text-[15px] font-medium text-ink">{segment.title}</p>
+								<p class="mt-0.5 font-mono text-[12px] text-ink-muted tabular-nums">
+									{formatTime(segment.start_seconds)} – {formatTime(segment.gate_seconds)}
+								</p>
+							</div>
+							<StatusBadge tone={status.tone} label={status.label} />
+						</li>
+					{/each}
+				</ol>
+
+				<div class="flex flex-wrap items-center gap-3 border-t border-border-subtle pt-4">
+					{#if gatesDone}
+						<a
+							href={`/modules/${play.module_id}/sign`}
+							class="btn btn-success h-[44px] px-5 text-[14px]"
+						>
+							<span>Sign and Finish</span>
+							<ArrowRight class="h-4 w-4" strokeWidth={2} aria-hidden="true" />
+						</a>
+					{/if}
+					{#if play.has_completion || gatesDone}
+						<button
+							type="button"
+							onclick={() => void refresher()}
+							disabled={pending}
+							class="btn btn-secondary h-[44px] px-4 text-[14px]"
+						>
+							<RotateCcw class="h-4 w-4" strokeWidth={2} aria-hidden="true" />
+							<span>Take Refresher Again</span>
+						</button>
+					{/if}
+				</div>
+			</section>
+		</div>
+	{/if}
+</main>
