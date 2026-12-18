@@ -4,6 +4,7 @@
 		AlertTriangle,
 		ArrowLeft,
 		CheckCircle2,
+		ChevronDown,
 		LayoutGrid,
 		Loader2,
 		LogOut,
@@ -13,6 +14,7 @@
 		Settings,
 		Trash2,
 		Wrench,
+		X,
 	} from "lucide-svelte";
 	import BrandLockup from "$lib/components/BrandLockup.svelte";
 	import Modal from "$lib/components/Modal.svelte";
@@ -24,7 +26,7 @@
 		id: string;
 		doc_id: string;
 		title: string;
-		work_area: string | null;
+		work_areas: string[];
 		visible: boolean;
 		video_filename: string;
 	};
@@ -72,7 +74,12 @@
 	let modalPending = $state(false);
 	let docId = $state("");
 	let title = $state("");
-	let workArea = $state("");
+	let availableWorkAreas = $state<string[]>([]);
+	let selectedWorkAreas = $state<string[]>([]);
+	let workAreaPickerOpen = $state(false);
+	let workAreaQuery = $state("");
+	let newWorkArea = $state("");
+	let addingWorkArea = $state(false);
 	let filename = $state("sample.mp4");
 	let visible = $state(true);
 	let editing = $state<string | null>(null);
@@ -90,6 +97,76 @@
 		if (activeTab === "maintenance") return "Maintenance & Updates";
 		return "Training Modules";
 	});
+	const allWorkAreaOptions = $derived.by(() => {
+		const map = new Map<string, string>();
+		for (const area of availableWorkAreas) {
+			const trimmed = area.trim();
+			if (trimmed && !map.has(trimmed.toLowerCase())) {
+				map.set(trimmed.toLowerCase(), trimmed);
+			}
+		}
+		for (const area of selectedWorkAreas) {
+			const trimmed = area.trim();
+			if (trimmed && !map.has(trimmed.toLowerCase())) {
+				map.set(trimmed.toLowerCase(), trimmed);
+			}
+		}
+		return Array.from(map.values()).sort((a, b) =>
+			a.toLowerCase().localeCompare(b.toLowerCase()),
+		);
+	});
+	const filteredWorkAreas = $derived.by(() => {
+		const query = workAreaQuery.trim().toLowerCase();
+		if (!query) return allWorkAreaOptions;
+		return allWorkAreaOptions.filter((area) => area.toLowerCase().includes(query));
+	});
+
+	function hasWorkArea(area: string): boolean {
+		const needle = area.trim().toLowerCase();
+		return selectedWorkAreas.some((item) => item.toLowerCase() === needle);
+	}
+
+	function toggleWorkArea(area: string) {
+		const needle = area.trim().toLowerCase();
+		if (hasWorkArea(area)) {
+			selectedWorkAreas = selectedWorkAreas.filter(
+				(item) => item.toLowerCase() !== needle,
+			);
+		} else {
+			selectedWorkAreas = [...selectedWorkAreas, area].sort((a, b) =>
+				a.toLowerCase().localeCompare(b.toLowerCase()),
+			);
+		}
+	}
+
+	async function addCustomWorkArea() {
+		const name = newWorkArea.trim();
+		if (!name || addingWorkArea) return;
+		modalError = "";
+		addingWorkArea = true;
+		try {
+			const saved = await api<{ name: string; work_areas: string[] }>(
+				"/api/admin/work-areas",
+				{
+					method: "POST",
+					body: JSON.stringify({ name }),
+				},
+			);
+			availableWorkAreas = saved.work_areas;
+			if (!hasWorkArea(saved.name)) {
+				selectedWorkAreas = [...selectedWorkAreas, saved.name].sort((a, b) =>
+					a.toLowerCase().localeCompare(b.toLowerCase()),
+				);
+			}
+			newWorkArea = "";
+			workAreaQuery = "";
+		} catch (err) {
+			modalError =
+				err instanceof Error ? err.message : "Could not add work area";
+		} finally {
+			addingWorkArea = false;
+		}
+	}
 
 	function blankQuestion(): DraftQuestion {
 		return { prompt: "", choices: ["", ""], correct_index: 0 };
@@ -158,6 +235,7 @@
 		staffKey = "";
 		modules = await api<ModuleRow[]>("/api/admin/modules");
 		exceptions = await api<ExceptionRow[]>("/api/admin/exceptions");
+		availableWorkAreas = await api<string[]>("/api/admin/work-areas");
 	}
 
 	onMount(() => {
@@ -344,7 +422,11 @@
 		editing = null;
 		docId = "";
 		title = "";
-		workArea = "";
+		selectedWorkAreas = [];
+		workAreaPickerOpen = false;
+		workAreaQuery = "";
+		newWorkArea = "";
+		addingWorkArea = false;
 		filename = "sample.mp4";
 		visible = true;
 		segments = [blankSegment()];
@@ -364,7 +446,7 @@
 				id: string;
 				doc_id: string;
 				title: string;
-				work_area: string | null;
+				work_areas: string[];
 				visible: boolean;
 				video_filename: string;
 				segments: {
@@ -377,7 +459,10 @@
 			editing = detail.id;
 			docId = detail.doc_id;
 			title = detail.title;
-			workArea = detail.work_area ?? "";
+			selectedWorkAreas = [...detail.work_areas];
+			workAreaPickerOpen = false;
+			workAreaQuery = "";
+			newWorkArea = "";
 			filename = detail.video_filename;
 			visible = detail.visible;
 			segments = detail.segments.map((segment) => ({
@@ -438,7 +523,7 @@
 					id: editing,
 					doc_id: docId,
 					title,
-					work_area: workArea || null,
+					work_areas: selectedWorkAreas,
 					visible,
 					video_filename: filename,
 					segments: payloadSegments,
@@ -691,7 +776,7 @@
 										<tr class="border-b border-border bg-surface-alt text-[12px] font-semibold text-ink-secondary">
 											<th class="px-4 py-2.5">DocID</th>
 											<th class="px-4 py-2.5">Module Title</th>
-											<th class="px-4 py-2.5">Work Area</th>
+											<th class="px-4 py-2.5">Work Areas</th>
 											<th class="px-4 py-2.5">Video File</th>
 											<th class="px-4 py-2.5">Status</th>
 											<th class="px-4 py-2.5 text-right">Actions</th>
@@ -705,7 +790,7 @@
 												</td>
 												<td class="px-4 py-2 font-medium text-ink">{item.title}</td>
 												<td class="px-4 py-2 text-ink-secondary">
-													{item.work_area ?? "All areas"}
+													{item.work_areas.length > 0 ? item.work_areas.join(", ") : "All areas"}
 												</td>
 												<td class="px-4 py-2 font-mono text-[12px] text-ink-muted">
 													{item.video_filename}
@@ -1033,7 +1118,7 @@
 				</div>
 			{/if}
 
-			<div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+			<div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
 				<div>
 					<label for="m-docid" class="mb-1 block text-[12px] font-semibold text-ink">
 						DocID
@@ -1045,29 +1130,144 @@
 						class="field-input h-[40px] font-mono text-[13px]"
 					/>
 				</div>
-				<div>
-					<label for="m-area" class="mb-1 block text-[12px] font-semibold text-ink">
-						Work Area (blank = all)
+				<div class="sm:col-span-2">
+					<label for="m-title" class="mb-1 block text-[12px] font-semibold text-ink">
+						Module Title
 					</label>
 					<input
-						id="m-area"
+						id="m-title"
 						type="text"
-						bind:value={workArea}
+						bind:value={title}
 						class="field-input h-[40px] text-[13px]"
 					/>
 				</div>
 			</div>
 
-			<div>
-				<label for="m-title" class="mb-1 block text-[12px] font-semibold text-ink">
-					Module Title
-				</label>
-				<input
-					id="m-title"
-					type="text"
-					bind:value={title}
-					class="field-input h-[40px] text-[13px]"
-				/>
+			<div class="space-y-2">
+				<div class="flex items-center justify-between gap-2">
+					<span class="block text-[12px] font-semibold text-ink">
+						Work Areas (none selected = all)
+					</span>
+					{#if selectedWorkAreas.length > 0}
+						<span class="text-[12px] font-medium text-navy tabular-nums">
+							{selectedWorkAreas.length} selected
+						</span>
+					{/if}
+				</div>
+
+				<div class="flex min-h-[40px] flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-white px-3 py-1.5">
+					<div class="flex flex-1 flex-wrap items-center gap-1.5">
+						{#if selectedWorkAreas.length === 0}
+							<button
+								type="button"
+								onclick={() => (workAreaPickerOpen = !workAreaPickerOpen)}
+								class="text-left text-[13px] text-ink-secondary"
+							>
+								All work areas (all staff)
+							</button>
+						{:else}
+							{#each selectedWorkAreas as area}
+								<span class="inline-flex items-center gap-1 rounded bg-navy-tint px-2 py-0.5 text-[12px] font-medium text-navy">
+									<span>{area}</span>
+									<button
+										type="button"
+										onclick={() => toggleWorkArea(area)}
+										aria-label={`Remove ${area}`}
+										class="rounded p-0.5 text-navy hover:bg-navy/10"
+									>
+										<X class="h-3 w-3" strokeWidth={2} aria-hidden="true" />
+									</button>
+								</span>
+							{/each}
+						{/if}
+					</div>
+					<button
+						type="button"
+						onclick={() => (workAreaPickerOpen = !workAreaPickerOpen)}
+						aria-expanded={workAreaPickerOpen}
+						class="inline-flex shrink-0 items-center gap-1 rounded px-2 py-1 text-[12px] font-semibold text-navy hover:bg-navy-tint"
+					>
+						<span>{workAreaPickerOpen ? "Done" : "Select"}</span>
+						<ChevronDown
+							class={`h-3.5 w-3.5 transition-transform duration-150 ${workAreaPickerOpen ? "rotate-180" : ""}`}
+							strokeWidth={2}
+							aria-hidden="true"
+						/>
+					</button>
+				</div>
+
+				{#if workAreaPickerOpen}
+					<div class="space-y-2.5 rounded-lg border border-border bg-canvas p-3">
+						<div class="flex flex-wrap items-center gap-2">
+							<input
+								type="text"
+								bind:value={workAreaQuery}
+								placeholder="Filter work areas…"
+								class="field-input h-[34px] flex-1 bg-white text-[13px]"
+							/>
+							{#if selectedWorkAreas.length > 0}
+								<button
+									type="button"
+									onclick={() => (selectedWorkAreas = [])}
+									class="btn btn-secondary h-[34px] px-2.5 text-[12px]"
+								>
+									Clear (All)
+								</button>
+							{/if}
+						</div>
+
+						{#if filteredWorkAreas.length === 0}
+							<p class="py-2 text-center text-[12px] text-ink-muted">
+								No matching work areas. Add one below.
+							</p>
+						{:else}
+							<div class="grid max-h-52 grid-cols-1 gap-1 overflow-y-auto pr-1 sm:grid-cols-2">
+								{#each filteredWorkAreas as area}
+									{@const checked = hasWorkArea(area)}
+									<label
+										class={`flex cursor-pointer items-center gap-2 rounded px-2 py-1.5 text-[12px] transition-colors ${
+											checked
+												? "bg-navy-tint font-medium text-navy"
+												: "text-ink hover:bg-white"
+										}`}
+									>
+										<input
+											type="checkbox"
+											{checked}
+											onchange={() => toggleWorkArea(area)}
+											class="h-3.5 w-3.5 shrink-0 accent-navy"
+										/>
+										<span class="leading-snug">{area}</span>
+									</label>
+								{/each}
+							</div>
+						{/if}
+
+						<div class="flex items-center gap-2 border-t border-border-subtle pt-2.5">
+							<input
+								type="text"
+								bind:value={newWorkArea}
+								placeholder="Add new work area…"
+								onkeydown={(event) => {
+									if (event.key === "Enter") {
+										event.preventDefault();
+										void addCustomWorkArea();
+									}
+								}}
+								class="field-input h-[34px] flex-1 bg-white text-[13px]"
+							/>
+							<button
+								type="button"
+								disabled={addingWorkArea || !newWorkArea.trim()}
+								onclick={() => void addCustomWorkArea()}
+								class="btn btn-secondary h-[34px] px-3 text-[12px]"
+							>
+								<Plus class="h-3.5 w-3.5" strokeWidth={2} aria-hidden="true" />
+								<span>{addingWorkArea ? "Adding…" : "Add"}</span>
+							</button>
+						</div>
+					</div>
+				{/if}
 			</div>
 
 			<div class="grid grid-cols-1 items-end gap-3 sm:grid-cols-2">

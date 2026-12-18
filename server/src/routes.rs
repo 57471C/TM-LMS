@@ -50,6 +50,7 @@ pub fn app(state: AppState) -> Router {
         .route("/api/admin/modules", get(admin_modules).post(save_module))
         .route("/api/admin/modules/{id}", get(admin_module))
         .route("/api/admin/modules/{id}/visible", post(set_module_visible))
+        .route("/api/admin/work-areas", get(admin_work_areas).post(add_work_area))
         .route("/api/admin/settings", get(get_settings).put(put_settings))
         .route("/api/admin/maintenance", post(set_maintenance))
         .route("/api/admin/update", post(admin_update))
@@ -301,13 +302,17 @@ async fn load_visible_module(
     if !module.visible && !admin {
         return Err(ApiError::new(StatusCode::NOT_FOUND, "Module not found"));
     }
-    if let Some(area) = module.work_area.as_deref() {
-        if !admin && area != employee.work_area {
-            return Err(ApiError::new(
-                StatusCode::FORBIDDEN,
-                "This module is for a different work area",
-            ));
-        }
+    if !module.work_areas.is_empty()
+        && !admin
+        && !module
+            .work_areas
+            .iter()
+            .any(|area| area.eq_ignore_ascii_case(&employee.work_area))
+    {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "This module is for a different work area",
+        ));
     }
     Ok((module, segments))
 }
@@ -1124,7 +1129,7 @@ struct AdminModuleDetail {
     id: Uuid,
     doc_id: String,
     title: String,
-    work_area: Option<String>,
+    work_areas: Vec<String>,
     visible: bool,
     video_filename: String,
     segments: Vec<AdminSegment>,
@@ -1145,7 +1150,7 @@ async fn admin_module(
         id: module.id,
         doc_id: module.doc_id,
         title: module.title,
-        work_area: module.work_area,
+        work_areas: module.work_areas,
         visible: module.visible,
         video_filename: module.video_filename,
         segments: segments
@@ -1173,7 +1178,8 @@ struct ModuleBody {
     id: Option<Uuid>,
     doc_id: String,
     title: String,
-    work_area: Option<String>,
+    #[serde(default)]
+    work_areas: Vec<String>,
     visible: bool,
     video_filename: String,
     segments: Vec<SegmentBody>,
@@ -1257,19 +1263,67 @@ fn draft_from(body: ModuleBody) -> Result<ModuleDraft, ApiError> {
             .partial_cmp(&b.start_seconds)
             .unwrap_or(std::cmp::Ordering::Equal)
     });
-    let work_area = body
-        .work_area
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty());
+    let work_areas = normalize_work_areas(body.work_areas);
     Ok(ModuleDraft {
         id: body.id,
         doc_id,
         title,
-        work_area,
+        work_areas,
         visible: body.visible,
         video_filename: body.video_filename.trim().to_string(),
         segments,
     })
+}
+
+fn normalize_work_areas(raw: Vec<String>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for item in raw {
+        let trimmed = item.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if !out
+            .iter()
+            .any(|existing| existing.eq_ignore_ascii_case(trimmed))
+        {
+            out.push(trimmed.to_string());
+        }
+    }
+    out.sort_by_key(|a| a.to_ascii_lowercase());
+    out
+}
+
+async fn admin_work_areas(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<String>>, ApiError> {
+    require_admin(&headers, &state.session_secret)?;
+    Ok(Json(state.db.list_work_areas().await?))
+}
+
+#[derive(Deserialize)]
+struct WorkAreaBody {
+    name: String,
+}
+
+async fn add_work_area(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<WorkAreaBody>,
+) -> Result<Json<Value>, ApiError> {
+    require_admin(&headers, &state.session_secret)?;
+    let name = body.name.trim();
+    if name.is_empty() {
+        return Err(ApiError::bad("Work area name is required"));
+    }
+    if name.chars().count() > 120 {
+        return Err(ApiError::bad(
+            "Work area name must be 120 characters or fewer",
+        ));
+    }
+    let canonical = state.db.upsert_work_area(name).await?;
+    let work_areas = state.db.list_work_areas().await?;
+    Ok(Json(json!({ "name": canonical, "work_areas": work_areas })))
 }
 
 async fn save_module(
@@ -1526,7 +1580,7 @@ async fn stream_video(
 mod tests {
     use chrono::{TimeZone, Utc};
 
-    use super::certificate_filename;
+    use super::{certificate_filename, normalize_work_areas};
 
     fn local_noon(year: i32, month: u32, day: u32) -> chrono::DateTime<Utc> {
         chrono::Local
@@ -1572,6 +1626,25 @@ mod tests {
                 completed_at,
             ),
             "2662-Refer to the SWP, SOP, SDS or department training-20261217.pdf",
+        );
+    }
+
+    #[test]
+    fn normalize_work_areas_trims_dedupes_and_sorts() {
+        assert_eq!(
+            normalize_work_areas(vec![
+                "  QHS ".into(),
+                "".into(),
+                "  ".into(),
+                "Accounts (ACC)".into(),
+                "qhs".into(),
+                "Production (PROD)".into(),
+            ]),
+            vec![
+                "Accounts (ACC)".to_string(),
+                "Production (PROD)".to_string(),
+                "QHS".to_string(),
+            ]
         );
     }
 }

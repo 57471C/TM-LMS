@@ -74,7 +74,42 @@ impl Db {
                 &[&staff_id, &name, &work_area],
             )
             .await?;
+        let trimmed = work_area.trim();
+        if !trimmed.is_empty() {
+            client
+                .execute(
+                    "INSERT INTO work_areas (name) VALUES ($1) ON CONFLICT DO NOTHING",
+                    &[&trimmed],
+                )
+                .await?;
+        }
         Ok(())
+    }
+
+    pub async fn list_work_areas(&self) -> anyhow::Result<Vec<String>> {
+        let client = self.pool.get().await?;
+        let rows = client
+            .query("SELECT name FROM work_areas ORDER BY LOWER(name), name", &[])
+            .await?;
+        Ok(rows.into_iter().map(|row| row.get("name")).collect())
+    }
+
+    pub async fn upsert_work_area(&self, name: &str) -> anyhow::Result<String> {
+        let trimmed = name.trim();
+        let client = self.pool.get().await?;
+        client
+            .execute(
+                "INSERT INTO work_areas (name) VALUES ($1) ON CONFLICT DO NOTHING",
+                &[&trimmed],
+            )
+            .await?;
+        let row = client
+            .query_one(
+                "SELECT name FROM work_areas WHERE LOWER(name) = LOWER($1)",
+                &[&trimmed],
+            )
+            .await?;
+        Ok(row.get("name"))
     }
 
     pub async fn completions_for_staff(
@@ -112,7 +147,7 @@ impl Db {
         let filter = work_area_filter.map(|value| value.to_string());
         let rows = client
             .query(
-                "SELECT m.id, m.doc_id, m.title, m.work_area,
+                "SELECT m.id, m.doc_id, m.title, m.work_areas,
                         (SELECT MAX(c.completed_at) FROM completions c
                          WHERE c.staff_id = $1 AND c.module_id = m.id) AS last_completed_at,
                         COALESCE(p.position_seconds, 0) AS position_seconds,
@@ -122,8 +157,20 @@ impl Db {
                  FROM modules m
                  LEFT JOIN progress p ON p.module_id = m.id AND p.staff_id = $1
                  WHERE m.visible
-                   AND (m.work_area IS NULL OR m.work_area = $2)
-                   AND ($3::text IS NULL OR m.work_area = $3)
+                   AND (
+                       cardinality(m.work_areas) = 0
+                       OR EXISTS (
+                           SELECT 1 FROM unnest(m.work_areas) AS a
+                           WHERE LOWER(a) = LOWER($2)
+                       )
+                   )
+                   AND (
+                       $3::text IS NULL
+                       OR EXISTS (
+                           SELECT 1 FROM unnest(m.work_areas) AS a
+                           WHERE LOWER(a) = LOWER($3)
+                       )
+                   )
                  ORDER BY m.title",
                 &[&staff_id, &employee_work_area, &filter],
             )
@@ -135,14 +182,14 @@ impl Db {
         let client = self.pool.get().await?;
         let rows = client
             .query(
-                "SELECT DISTINCT work_area
-                 FROM modules
-                 WHERE visible AND work_area IS NOT NULL AND work_area = $1
-                 ORDER BY work_area",
+                "SELECT DISTINCT a
+                 FROM modules, unnest(modules.work_areas) AS a
+                 WHERE visible AND LOWER(a) = LOWER($1)
+                 ORDER BY a",
                 &[&employee_work_area],
             )
             .await?;
-        Ok(rows.into_iter().map(|row| row.get("work_area")).collect())
+        Ok(rows.into_iter().map(|row| row.get("a")).collect())
     }
 
     pub async fn module_detail(
@@ -152,7 +199,7 @@ impl Db {
         let client = self.pool.get().await?;
         let Some(row) = client
             .query_opt(
-                "SELECT id, doc_id, title, work_area, visible, video_filename FROM modules WHERE id = $1",
+                "SELECT id, doc_id, title, work_areas, visible, video_filename FROM modules WHERE id = $1",
                 &[&id],
             )
             .await?
@@ -511,7 +558,7 @@ impl Db {
         let client = self.pool.get().await?;
         let rows = client
             .query(
-                "SELECT id, doc_id, title, work_area, visible, video_filename
+                "SELECT id, doc_id, title, work_areas, visible, video_filename
                  FROM modules ORDER BY title",
                 &[],
             )
@@ -524,24 +571,33 @@ impl Db {
         let tx = client.transaction().await?;
         let id = draft.id.unwrap_or_else(Uuid::new_v4);
         tx.execute(
-            "INSERT INTO modules (id, doc_id, title, work_area, visible, video_filename)
+            "INSERT INTO modules (id, doc_id, title, work_areas, visible, video_filename)
              VALUES ($1, $2, $3, $4, $5, $6)
              ON CONFLICT (id) DO UPDATE SET
                 doc_id = EXCLUDED.doc_id,
                 title = EXCLUDED.title,
-                work_area = EXCLUDED.work_area,
+                work_areas = EXCLUDED.work_areas,
                 visible = EXCLUDED.visible,
                 video_filename = EXCLUDED.video_filename",
             &[
                 &id,
                 &draft.doc_id,
                 &draft.title,
-                &draft.work_area,
+                &draft.work_areas,
                 &draft.visible,
                 &draft.video_filename,
             ],
         )
         .await?;
+        if !draft.work_areas.is_empty() {
+            tx.execute(
+                "INSERT INTO work_areas (name)
+                 SELECT DISTINCT a FROM unnest($1::text[]) AS a
+                 ON CONFLICT DO NOTHING",
+                &[&draft.work_areas],
+            )
+            .await?;
+        }
         tx.execute("DELETE FROM segments WHERE module_id = $1", &[&id])
             .await?;
         for (position, segment) in draft.segments.iter().enumerate() {
@@ -746,7 +802,7 @@ fn module_list_item(row: Row) -> ModuleListItem {
         id: row.get("id"),
         doc_id: row.get("doc_id"),
         title: row.get("title"),
-        work_area: row.get("work_area"),
+        work_areas: row.get("work_areas"),
         last_completed_at: row.get("last_completed_at"),
         in_progress: has_progress && segment_count > 0 && resolved < segment_count,
         position_seconds: row.get("position_seconds"),
@@ -758,7 +814,7 @@ fn module_from(row: &Row) -> Module {
         id: row.get("id"),
         doc_id: row.get("doc_id"),
         title: row.get("title"),
-        work_area: row.get("work_area"),
+        work_areas: row.get("work_areas"),
         visible: row.get("visible"),
         video_filename: row.get("video_filename"),
     }

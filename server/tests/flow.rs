@@ -453,3 +453,163 @@ async fn update_requires_maintenance_mode() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(health["maintenance"], false);
 }
+
+#[tokio::test]
+async fn multi_work_areas_and_admin_work_areas() {
+    let app = app(state().await);
+
+    let (status, cookie, _) = call(
+        &app,
+        "POST",
+        "/api/admin/login",
+        Some(json!({"username": "admin", "password": "admin"})),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let cookie = cookie.split(';').next().unwrap().to_string();
+
+    let (status, _, areas) = call(&app, "GET", "/api/admin/work-areas", None, Some(&cookie)).await;
+    assert_eq!(status, StatusCode::OK);
+    let list: Vec<&str> = areas
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v.as_str())
+        .collect();
+    assert!(list.contains(&"Production (PROD)"));
+    assert!(list.contains(&"Accounts (ACC)"));
+    assert!(list.contains(&"QHS"));
+
+    let (status, _, added) = call(
+        &app,
+        "POST",
+        "/api/admin/work-areas",
+        Some(json!({"name": "qhs"})),
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(added["name"], "QHS");
+
+    let (status, _, existing_modules) =
+        call(&app, "GET", "/api/admin/modules", None, Some(&cookie)).await;
+    assert_eq!(status, StatusCode::OK);
+    let existing_id = existing_modules
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["doc_id"] == "SWP-MULTI-TEST")
+        .and_then(|m| m["id"].as_str())
+        .map(|s| s.to_string());
+
+    let make_payload = |id: Option<&str>, work_areas: Vec<&str>, visible: bool| {
+        json!({
+            "id": id,
+            "doc_id": "SWP-MULTI-TEST",
+            "title": "Multi Area Test Module",
+            "work_areas": work_areas,
+            "visible": visible,
+            "video_filename": "sample.mp4",
+            "segments": [{
+                "title": "Check",
+                "start_seconds": 0.0,
+                "gate_seconds": 1.0,
+                "questions": [{
+                    "prompt": "Confirm?",
+                    "choices": ["Yes", "No"],
+                    "correct_index": 0
+                }]
+            }]
+        })
+    };
+
+    let (status, _, saved) = call(
+        &app,
+        "POST",
+        "/api/admin/modules",
+        Some(make_payload(existing_id.as_deref(), vec!["Workshop", "Warehouse"], true)),
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    let multi_id = saved["id"].as_str().unwrap().to_string();
+
+    for staff_id in ["1001", "1002"] {
+        let (status, _, list_res) = call(
+            &app,
+            "GET",
+            &format!("/api/modules?staff_id={staff_id}"),
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let docs: Vec<&str> = list_res["modules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["doc_id"].as_str().unwrap())
+            .collect();
+        assert!(docs.contains(&"SWP-MULTI-TEST"), "{staff_id} missing multi module");
+
+        let (status, _, _) = call(
+            &app,
+            "POST",
+            &format!("/api/modules/{multi_id}/start"),
+            Some(json!({"staff_id": staff_id})),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+    }
+
+    let (status, _, _) = call(
+        &app,
+        "POST",
+        "/api/admin/modules",
+        Some(make_payload(Some(&multi_id), vec!["Production (PROD)", "QHS"], true)),
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    for staff_id in ["1001", "1002"] {
+        let (status, _, list_res) = call(
+            &app,
+            "GET",
+            &format!("/api/modules?staff_id={staff_id}"),
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let docs: Vec<&str> = list_res["modules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["doc_id"].as_str().unwrap())
+            .collect();
+        assert!(!docs.contains(&"SWP-MULTI-TEST"));
+
+        let (status, _, _) = call(
+            &app,
+            "POST",
+            &format!("/api/modules/{multi_id}/start"),
+            Some(json!({"staff_id": staff_id})),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+    }
+
+    let (status, _, _) = call(
+        &app,
+        "POST",
+        "/api/admin/modules",
+        Some(make_payload(Some(&multi_id), vec![], false)),
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+}

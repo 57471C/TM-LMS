@@ -10,7 +10,7 @@
 		id: string;
 		doc_id: string;
 		title: string;
-		work_area: string | null;
+		work_areas: string[];
 		last_completed_at: string | null;
 		in_progress: boolean;
 		position_seconds: number;
@@ -206,8 +206,17 @@
 								{item.title}
 							</h2>
 
-							<p class="text-[13px] text-ink-muted tabular-nums">
-								{item.work_area ?? "All areas"}
+							<p
+								class="text-[13px] text-ink-muted tabular-nums"
+								title={item.work_areas.length > 0 ? item.work_areas.join(", ") : "All areas"}
+							>
+								{#if item.work_areas.length === 0}
+									All areas
+								{:else if item.work_areas.length <= 2}
+									{item.work_areas.join(", ")}
+								{:else}
+									{item.work_areas.slice(0, 2).join(", ")} +{item.work_areas.length - 2}
+								{/if}
 								{#if item.in_progress}
 									· Resumes at {formatTime(item.position_seconds)}
 								{:else if item.last_completed_at}
