@@ -44,7 +44,7 @@ pub struct QuestionFull {
     pub position: i32,
     pub prompt: String,
     pub choices: Vec<String>,
-    pub correct_index: i32,
+    pub correct_indices: Vec<i32>,
 }
 
 #[derive(Debug, Clone)]
@@ -107,7 +107,7 @@ pub struct ExceptionRow {
 pub struct NewQuestion {
     pub prompt: String,
     pub choices: Vec<String>,
-    pub correct_index: i32,
+    pub correct_indices: Vec<i32>,
 }
 
 #[derive(Debug, Clone)]

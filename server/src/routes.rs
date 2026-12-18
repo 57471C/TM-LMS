@@ -254,6 +254,7 @@ struct QuestionOut {
     position: i32,
     prompt: String,
     choices: Vec<String>,
+    select_count: usize,
 }
 
 #[derive(Serialize)]
@@ -395,6 +396,9 @@ fn play_state(
                     position: question.position,
                     prompt: question.prompt.clone(),
                     choices: question.choices.clone(),
+                    select_count: normalize_indices(question.correct_indices.clone())
+                        .len()
+                        .max(1),
                 })
                 .collect(),
         })
@@ -424,7 +428,29 @@ struct AnswerBody {
 #[derive(Deserialize)]
 struct ChoiceBody {
     question_id: Uuid,
-    choice_index: i32,
+    #[serde(default)]
+    choice_indices: Option<Vec<i32>>,
+    #[serde(default)]
+    choice_index: Option<i32>,
+}
+
+fn normalize_indices(mut raw: Vec<i32>) -> Vec<i32> {
+    raw.sort_unstable();
+    raw.dedup();
+    raw
+}
+
+fn submitted_indices(answer: &ChoiceBody) -> Vec<i32> {
+    let raw = match (&answer.choice_indices, answer.choice_index) {
+        (Some(indices), _) => indices
+            .iter()
+            .copied()
+            .filter(|idx| *idx >= 0)
+            .collect(),
+        (None, Some(idx)) if idx >= 0 => vec![idx],
+        _ => Vec::new(),
+    };
+    normalize_indices(raw)
 }
 
 #[derive(Serialize)]
@@ -492,14 +518,15 @@ async fn answer_gate(
             .answers
             .iter()
             .find(|answer| answer.question_id == question.id)
-            .map(|answer| answer.choice_index)
-            .unwrap_or(-1);
-        if chosen != question.correct_index {
+            .map(submitted_indices)
+            .unwrap_or_default();
+        let expected = normalize_indices(question.correct_indices.clone());
+        if chosen != expected {
             passed = false;
         }
         stored.push(json!({
             "question_id": question.id,
-            "chosen_index": chosen,
+            "chosen_indices": chosen,
         }));
     }
     if segment.questions.is_empty() {
@@ -571,8 +598,8 @@ struct StaffQuery {
 struct ReviewQuestion {
     prompt: String,
     choices: Vec<String>,
-    chosen_index: i32,
-    correct_index: i32,
+    chosen_indices: Vec<i32>,
+    correct_indices: Vec<i32>,
 }
 
 #[derive(Serialize)]
@@ -593,20 +620,33 @@ struct ReviewResponse {
     segments: Vec<ReviewSegment>,
 }
 
-fn chosen_index(answers: &Value, question_id: Uuid) -> i32 {
+fn chosen_indices_from(answers: &Value, question_id: Uuid) -> Vec<i32> {
     let Some(items) = answers.as_array() else {
-        return -1;
+        return Vec::new();
     };
     let needle = question_id.to_string();
     for item in items {
         if item.get("question_id").and_then(Value::as_str) == Some(needle.as_str()) {
-            return item
-                .get("chosen_index")
-                .and_then(Value::as_i64)
-                .unwrap_or(-1) as i32;
+            if let Some(arr) = item.get("chosen_indices").and_then(Value::as_array) {
+                let raw = arr
+                    .iter()
+                    .filter_map(Value::as_i64)
+                    .filter(|idx| *idx >= 0)
+                    .filter_map(|idx| i32::try_from(idx).ok())
+                    .collect();
+                return normalize_indices(raw);
+            }
+            if let Some(idx) = item.get("chosen_index").and_then(Value::as_i64) {
+                if idx >= 0 {
+                    if let Ok(idx) = i32::try_from(idx) {
+                        return vec![idx];
+                    }
+                }
+            }
+            return Vec::new();
         }
     }
-    -1
+    Vec::new()
 }
 
 async fn review_module(
@@ -660,8 +700,8 @@ async fn review_module(
                     .map(|question| ReviewQuestion {
                         prompt: question.prompt.clone(),
                         choices: question.choices.clone(),
-                        chosen_index: chosen_index(&answers, question.id),
-                        correct_index: question.correct_index,
+                        chosen_indices: chosen_indices_from(&answers, question.id),
+                        correct_indices: normalize_indices(question.correct_indices.clone()),
                     })
                     .collect(),
             }
@@ -1118,7 +1158,7 @@ async fn admin_modules(
 struct AdminQuestion {
     prompt: String,
     choices: Vec<String>,
-    correct_index: i32,
+    correct_indices: Vec<i32>,
 }
 
 #[derive(Serialize)]
@@ -1170,7 +1210,7 @@ async fn admin_module(
                     .map(|question| AdminQuestion {
                         prompt: question.prompt,
                         choices: question.choices,
-                        correct_index: question.correct_index,
+                        correct_indices: question.correct_indices,
                     })
                     .collect(),
             })
@@ -1202,7 +1242,8 @@ struct SegmentBody {
 struct QuestionBody {
     prompt: String,
     choices: Vec<String>,
-    correct_index: i32,
+    #[serde(default)]
+    correct_indices: Vec<i32>,
 }
 
 fn draft_from(body: ModuleBody) -> Result<ModuleDraft, ApiError> {
@@ -1247,13 +1288,22 @@ fn draft_from(body: ModuleBody) -> Result<ModuleDraft, ApiError> {
                     "Each question needs a prompt and at least two choices",
                 ));
             }
-            if question.correct_index < 0 || question.correct_index as usize >= choices.len() {
+            let correct_indices = normalize_indices(question.correct_indices);
+            if correct_indices.is_empty() {
+                return Err(ApiError::bad(
+                    "Select at least one correct choice for each question",
+                ));
+            }
+            if correct_indices
+                .iter()
+                .any(|idx| *idx < 0 || (*idx as usize) >= choices.len())
+            {
                 return Err(ApiError::bad("Correct choice is out of range"));
             }
             questions.push(NewQuestion {
                 prompt,
                 choices,
-                correct_index: question.correct_index,
+                correct_indices,
             });
         }
         segments.push(NewSegment {
@@ -1614,8 +1664,10 @@ async fn stream_video(
 #[cfg(test)]
 mod tests {
     use chrono::{TimeZone, Utc};
+    use serde_json::json;
+    use uuid::Uuid;
 
-    use super::{certificate_filename, normalize_work_areas};
+    use super::{certificate_filename, chosen_indices_from, normalize_indices, normalize_work_areas};
 
     fn local_noon(year: i32, month: u32, day: u32) -> chrono::DateTime<Utc> {
         chrono::Local
@@ -1681,5 +1733,25 @@ mod tests {
                 "QHS".to_string(),
             ]
         );
+    }
+
+    #[test]
+    fn normalize_indices_sorts_dedupes_and_matches_sets() {
+        assert_eq!(normalize_indices(vec![2, 0, 2, 1]), vec![0, 1, 2]);
+        assert_eq!(normalize_indices(vec![2, 0]), normalize_indices(vec![0, 2]));
+        assert_ne!(normalize_indices(vec![0]), normalize_indices(vec![0, 2]));
+    }
+
+    #[test]
+    fn chosen_indices_from_reads_array_and_legacy_scalar() {
+        let q1 = Uuid::new_v4();
+        let q2 = Uuid::new_v4();
+        let answers = json!([
+            { "question_id": q1, "chosen_indices": [2, 0, 2] },
+            { "question_id": q2, "chosen_index": 1 },
+        ]);
+        assert_eq!(chosen_indices_from(&answers, q1), vec![0, 2]);
+        assert_eq!(chosen_indices_from(&answers, q2), vec![1]);
+        assert!(chosen_indices_from(&answers, Uuid::new_v4()).is_empty());
     }
 }

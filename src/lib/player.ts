@@ -3,6 +3,7 @@ export type PlayQuestion = {
 	position: number;
 	prompt: string;
 	choices: string[];
+	select_count: number;
 };
 
 export type PlaySegment = {
@@ -41,9 +42,35 @@ export type AnswerResponse = {
 export type ReviewQuestion = {
 	prompt: string;
 	choices: string[];
-	chosen_index: number;
-	correct_index: number;
+	chosen_indices: number[];
+	correct_indices: number[];
 };
+
+export function normalizeIndices(indices: number[]): number[] {
+	return Array.from(
+		new Set(indices.filter((idx) => Number.isInteger(idx) && idx >= 0)),
+	).sort((a, b) => a - b);
+}
+
+export function isQuestionCorrect(
+	question: Pick<ReviewQuestion, "chosen_indices" | "correct_indices">,
+): boolean {
+	const chosen = normalizeIndices(question.chosen_indices);
+	const correct = normalizeIndices(question.correct_indices);
+	if (chosen.length === 0 || chosen.length !== correct.length) return false;
+	return chosen.every((value, idx) => value === correct[idx]);
+}
+
+export function formatChoices(
+	choices: string[],
+	indices: number[],
+	emptyLabel = "(no answer)",
+): string {
+	const labels = normalizeIndices(indices)
+		.map((idx) => choices[idx])
+		.filter((text): text is string => typeof text === "string" && text.length > 0);
+	return labels.length > 0 ? labels.join("; ") : emptyLabel;
+}
 
 export type ReviewSegment = {
 	title: string;

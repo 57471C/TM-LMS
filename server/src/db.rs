@@ -247,7 +247,7 @@ impl Db {
         } else {
             client
                 .query(
-                    "SELECT id, segment_id, position, prompt, choices, correct_index
+                    "SELECT id, segment_id, position, prompt, choices, correct_indices
                      FROM questions WHERE segment_id = ANY($1)
                      ORDER BY position",
                     &[&segment_ids],
@@ -274,7 +274,7 @@ impl Db {
                     position: row.get("position"),
                     prompt: row.get("prompt"),
                     choices,
-                    correct_index: row.get("correct_index"),
+                    correct_indices: row.get("correct_indices"),
                 });
             }
         }
@@ -655,7 +655,7 @@ impl Db {
                         .collect(),
                 );
                 tx.execute(
-                    "INSERT INTO questions (id, segment_id, position, prompt, choices, correct_index)
+                    "INSERT INTO questions (id, segment_id, position, prompt, choices, correct_indices)
                      VALUES ($1, $2, $3, $4, $5, $6)",
                     &[
                         &qid,
@@ -663,7 +663,7 @@ impl Db {
                         &qpos,
                         &question.prompt,
                         &choices,
-                        &question.correct_index,
+                        &question.correct_indices,
                     ],
                 )
                 .await?;

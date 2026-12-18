@@ -169,13 +169,15 @@ async fn staff_modules_gates_and_admin_seek() {
     let second = &play["segments"][1];
     assert_eq!(first["questions"].as_array().unwrap().len(), 2);
     assert!(first["questions"][0].get("correct_index").is_none());
+    assert!(first["questions"][0].get("correct_indices").is_none());
+    assert_eq!(first["questions"][0]["select_count"], 1);
 
     let wrong = json!({
         "staff_id": "1003",
         "segment_id": first["id"],
         "answers": [
-            {"question_id": first["questions"][0]["id"], "choice_index": 1},
-            {"question_id": first["questions"][1]["id"], "choice_index": 2}
+            {"question_id": first["questions"][0]["id"], "choice_indices": [1]},
+            {"question_id": first["questions"][1]["id"], "choice_indices": [2]}
         ]
     });
     let (status, _, attempt) = call(
@@ -234,7 +236,7 @@ async fn staff_modules_gates_and_admin_seek() {
     let right = json!({
         "staff_id": "1003",
         "segment_id": second["id"],
-        "answers": [{"question_id": second["questions"][0]["id"], "choice_index": 0}]
+        "answers": [{"question_id": second["questions"][0]["id"], "choice_indices": [0]}]
     });
     let (status, _, attempt) = call(
         &app,
@@ -259,7 +261,8 @@ async fn staff_modules_gates_and_admin_seek() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(review["segments"][0]["result"], "cross");
     assert_eq!(review["segments"][1]["result"], "tick");
-    assert_eq!(review["segments"][1]["questions"][0]["correct_index"], 0);
+    assert_eq!(review["segments"][1]["questions"][0]["correct_indices"], json!([0]));
+    assert_eq!(review["segments"][1]["questions"][0]["chosen_indices"], json!([0]));
 
     let (status, _, denied) = call(
         &app,
@@ -558,7 +561,7 @@ async fn multi_work_areas_and_admin_work_areas() {
                 "questions": [{
                     "prompt": "Confirm?",
                     "choices": ["Yes", "No"],
-                    "correct_index": 0
+                    "correct_indices": [0]
                 }]
             }]
         })
@@ -658,6 +661,176 @@ async fn multi_work_areas_and_admin_work_areas() {
         "DELETE",
         "/api/admin/work-areas?name=Warehouse",
         None,
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn multi_correct_question_grading_and_review() {
+    let app = app(state().await);
+
+    let (status, cookie, _) = call(
+        &app,
+        "POST",
+        "/api/admin/login",
+        Some(json!({"username": "admin", "password": "admin"})),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let cookie = cookie.split(';').next().unwrap().to_string();
+
+    let (status, _, existing_modules) =
+        call(&app, "GET", "/api/admin/modules", None, Some(&cookie)).await;
+    assert_eq!(status, StatusCode::OK);
+    let existing_id = existing_modules
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["doc_id"] == "SWP-MULTI-CORRECT")
+        .and_then(|m| m["id"].as_str())
+        .map(|s| s.to_string());
+
+    let make_payload = |id: Option<&str>, visible: bool| {
+        json!({
+            "id": id,
+            "doc_id": "SWP-MULTI-CORRECT",
+            "title": "PPE Multi-Select Check",
+            "work_areas": ["Production (PROD)"],
+            "visible": visible,
+            "video_filename": "sample.mp4",
+            "segments": [{
+                "title": "PPE Gate",
+                "start_seconds": 0.0,
+                "gate_seconds": 1.0,
+                "questions": [{
+                    "prompt": "Select the 2 required items of PPE:",
+                    "choices": ["Safety glasses", "Cotton shorts", "Chemical gloves"],
+                    "correct_indices": [0, 2]
+                }]
+            }]
+        })
+    };
+
+    let (status, _, saved) = call(
+        &app,
+        "POST",
+        "/api/admin/modules",
+        Some(make_payload(existing_id.as_deref(), true)),
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    let module_id = saved["id"].as_str().unwrap().to_string();
+
+    let (status, _, play) = call(
+        &app,
+        "POST",
+        &format!("/api/modules/{module_id}/start"),
+        Some(json!({"staff_id": "1001", "refresher": false})),
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{play}");
+
+    // Ensure non-admin start rejects Production module for Workshop 1001, then update to [] for learner test
+    let (status, _, _) = call(
+        &app,
+        "POST",
+        "/api/admin/modules",
+        Some(json!({
+            "id": module_id,
+            "doc_id": "SWP-MULTI-CORRECT",
+            "title": "PPE Multi-Select Check",
+            "work_areas": [],
+            "visible": true,
+            "video_filename": "sample.mp4",
+            "segments": [{
+                "title": "PPE Gate",
+                "start_seconds": 0.0,
+                "gate_seconds": 1.0,
+                "questions": [{
+                    "prompt": "Select the 2 required items of PPE:",
+                    "choices": ["Safety glasses", "Cotton shorts", "Chemical gloves"],
+                    "correct_indices": [0, 2]
+                }]
+            }]
+        })),
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, _, play) = call(
+        &app,
+        "POST",
+        &format!("/api/modules/{module_id}/start"),
+        Some(json!({"staff_id": "1003"})),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let q = &play["segments"][0]["questions"][0];
+    let seg_id = play["segments"][0]["id"].as_str().unwrap();
+    let q_id = q["id"].as_str().unwrap();
+    assert_eq!(q["select_count"], 2);
+    assert!(q.get("correct_indices").is_none());
+
+    // Partial pick fails and triggers restart
+    let (status, _, attempt1) = call(
+        &app,
+        "POST",
+        &format!("/api/modules/{module_id}/answer"),
+        Some(json!({
+            "staff_id": "1003",
+            "segment_id": seg_id,
+            "answers": [{"question_id": q_id, "choice_indices": [0]}]
+        })),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(attempt1["passed"], false);
+    assert_eq!(attempt1["action"], "restart");
+
+    // Out-of-order exact set [2, 0] passes
+    let (status, _, attempt2) = call(
+        &app,
+        "POST",
+        &format!("/api/modules/{module_id}/answer"),
+        Some(json!({
+            "staff_id": "1003",
+            "segment_id": seg_id,
+            "answers": [{"question_id": q_id, "choice_indices": [2, 0]}]
+        })),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(attempt2["passed"], true);
+    assert_eq!(attempt2["segment_result"], "tick");
+    assert_eq!(attempt2["action"], "continue");
+
+    let (status, _, review) = call(
+        &app,
+        "GET",
+        &format!("/api/modules/{module_id}/review?staff_id=1003"),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(review["segments"][0]["questions"][0]["chosen_indices"], json!([0, 2]));
+    assert_eq!(review["segments"][0]["questions"][0]["correct_indices"], json!([0, 2]));
+
+    // Hide cleanup
+    let (status, _, _) = call(
+        &app,
+        "POST",
+        "/api/admin/modules",
+        Some(make_payload(Some(&module_id), false)),
         Some(&cookie),
     )
     .await;

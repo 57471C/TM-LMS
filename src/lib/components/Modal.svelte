@@ -7,6 +7,7 @@
 		title: string;
 		onclose: () => void;
 		maxWidth?: string;
+		bodyClass?: string;
 		children: Snippet;
 		footer?: Snippet;
 	};
@@ -16,6 +17,7 @@
 		title,
 		onclose,
 		maxWidth = "max-w-2xl",
+		bodyClass = "flex-1 overflow-y-auto p-5",
 		children,
 		footer,
 	}: Props = $props();
@@ -60,7 +62,7 @@
 		<div
 			bind:this={panelEl}
 			tabindex="-1"
-			class={`relative z-10 flex w-full ${maxWidth} max-h-[90vh] flex-col overflow-hidden rounded-xl border border-border bg-surface shadow-[0_25px_50px_-12px_rgba(2,22,61,0.25)] outline-none`}
+			class={`relative z-10 flex w-full ${maxWidth} max-h-[92vh] flex-col overflow-hidden rounded-xl border border-border bg-surface shadow-[0_25px_50px_-12px_rgba(2,22,61,0.25)] outline-none`}
 			style="animation: tm-modal-in 200ms var(--ease-out) forwards; transform-origin: center;"
 		>
 			<header class="flex items-center justify-between gap-4 bg-navy px-5 py-3.5 text-white">
@@ -80,7 +82,7 @@
 				</button>
 			</header>
 
-			<div class="flex-1 overflow-y-auto p-5">
+			<div class={bodyClass}>
 				{@render children()}
 			</div>
 

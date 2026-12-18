@@ -4,6 +4,7 @@
 	import {
 		ArrowLeft,
 		ArrowRight,
+		Check,
 		Info,
 		Loader2,
 		Pause,
@@ -26,7 +27,8 @@
 	let pending = $state(false);
 	let quizOpen = $state(false);
 	let paused = $state(true);
-	let picks = $state<Record<string, number>>({});
+	let picks = $state<Record<string, number[]>>({});
+	let questionErrors = $state<Record<string, string>>({});
 	let current = $state(0);
 	let duration = $state(0);
 	let videoEl = $state<HTMLVideoElement | null>(null);
@@ -62,7 +64,29 @@
 		if (!active || quizOpen) return;
 		quizOpen = true;
 		picks = {};
+		questionErrors = {};
 		videoEl?.pause();
+	}
+
+	function selectSingle(questionId: string, index: number) {
+		picks[questionId] = [index];
+		if (questionErrors[questionId]) {
+			const next = { ...questionErrors };
+			delete next[questionId];
+			questionErrors = next;
+		}
+	}
+
+	function toggleMulti(questionId: string, index: number) {
+		const currentPicks = picks[questionId] ?? [];
+		picks[questionId] = currentPicks.includes(index)
+			? currentPicks.filter((value) => value !== index)
+			: [...currentPicks, index].sort((a, b) => a - b);
+		if (questionErrors[questionId]) {
+			const next = { ...questionErrors };
+			delete next[questionId];
+			questionErrors = next;
+		}
 	}
 
 	async function boot() {
@@ -168,13 +192,29 @@
 
 	async function submitQuiz() {
 		if (!play || !active || !staff) return;
+		const nextErrors: Record<string, string> = {};
 		for (const question of active.questions) {
-			if (picks[question.id] === undefined) {
-				noticeTone = "critical";
-				notice = "Answer every question before submitting this checkpoint.";
-				return;
+			const expected = Math.max(1, question.select_count ?? 1);
+			const chosen = picks[question.id] ?? [];
+			if (expected === 1 && chosen.length !== 1) {
+				nextErrors[question.id] = "Select an answer.";
+			} else if (expected > 1 && chosen.length !== expected) {
+				if (chosen.length === 0) {
+					nextErrors[question.id] = `Select ${expected} answers.`;
+				} else if (chosen.length < expected) {
+					nextErrors[question.id] = `Select ${expected - chosen.length} more (${expected} required).`;
+				} else {
+					nextErrors[question.id] = `Too many selected — pick exactly ${expected}.`;
+				}
 			}
 		}
+		if (Object.keys(nextErrors).length > 0) {
+			questionErrors = nextErrors;
+			noticeTone = "critical";
+			notice = "Complete each highlighted question before submitting this checkpoint.";
+			return;
+		}
+		questionErrors = {};
 		pending = true;
 		notice = "";
 		try {
@@ -185,7 +225,7 @@
 					segment_id: active.id,
 					answers: active.questions.map((question) => ({
 						question_id: question.id,
-						choice_index: picks[question.id],
+						choice_indices: picks[question.id] ?? [],
 					})),
 				}),
 			});
@@ -454,35 +494,90 @@
 					</div>
 
 					{#each active.questions as question, qIndex}
+						{@const expected = Math.max(1, question.select_count ?? 1)}
+						{@const isMulti = expected > 1}
+						{@const chosen = picks[question.id] ?? []}
+						{@const qError = questionErrors[question.id]}
 						<fieldset class="space-y-3">
-							<legend class="font-display text-[16px] font-semibold leading-[1.45] text-ink">
-								{qIndex + 1}. {question.prompt}
-							</legend>
+							<div class="flex flex-wrap items-baseline justify-between gap-2">
+								<legend class="font-display text-[16px] font-semibold leading-[1.45] text-ink">
+									{qIndex + 1}. {question.prompt}
+								</legend>
+								{#if isMulti}
+									<span
+										class={`inline-flex shrink-0 items-center rounded-full border px-2.5 py-0.5 text-[12px] font-semibold tabular-nums transition-colors duration-150 ease-[var(--ease-out)] ${
+											chosen.length === expected
+												? "border-navy-tint-border bg-navy-tint text-navy"
+												: chosen.length > expected
+													? "border-warning-border bg-warning-bg text-warning"
+													: "border-border-subtle bg-surface-alt text-ink-secondary"
+										}`}
+									>
+										Select {expected} · {chosen.length}/{expected} selected
+									</span>
+								{/if}
+							</div>
 							<div class="grid gap-2.5 pt-1">
 								{#each question.choices as choice, index}
-									{@const selected = picks[question.id] === index}
+									{@const selected = chosen.includes(index)}
 									<label
-										class={`flex min-h-[52px] cursor-pointer items-center gap-3 rounded-lg px-4 py-3 transition-colors duration-150 ${
+										class={`quiz-choice flex min-h-[52px] cursor-pointer items-center gap-3.5 rounded-lg border-2 px-4 py-3 transition-[background-color,border-color,transform] duration-150 ease-[var(--ease-out)] active:scale-[0.99] focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-navy ${
 											selected
-												? "border-2 border-navy bg-navy-tint text-navy"
-												: "border border-border bg-surface text-ink hover:bg-surface-alt"
+												? "quiz-choice-selected border-navy bg-navy-tint text-navy"
+												: "border-border bg-surface text-ink"
 										}`}
 									>
 										<input
-											type="radio"
-											name={question.id}
+											type={isMulti ? "checkbox" : "radio"}
+											name={isMulti ? `${question.id}-${index}` : question.id}
 											checked={selected}
 											onchange={() => {
-												picks[question.id] = index;
+												if (isMulti) toggleMulti(question.id, index);
+												else selectSingle(question.id, index);
 											}}
-											class="h-4 w-4 shrink-0 accent-navy"
+											class="sr-only"
 										/>
+										{#if isMulti}
+											<span
+												aria-hidden="true"
+												class={`flex h-5 w-5 shrink-0 items-center justify-center rounded-[5px] border-2 transition-[background-color,border-color] duration-150 ease-[var(--ease-out)] ${
+													selected
+														? "border-navy bg-navy"
+														: "border-border bg-surface"
+												}`}
+											>
+												<Check
+													class={`h-3.5 w-3.5 text-white transition-[opacity,transform] duration-150 ease-[var(--ease-out)] ${
+														selected ? "scale-100 opacity-100" : "scale-90 opacity-0"
+													}`}
+													strokeWidth={2.5}
+												/>
+											</span>
+										{:else}
+											<span
+												aria-hidden="true"
+												class={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full border-2 transition-colors duration-150 ease-[var(--ease-out)] ${
+													selected ? "border-navy bg-white" : "border-border bg-surface"
+												}`}
+											>
+												<span
+													class={`h-2.5 w-2.5 rounded-full bg-navy transition-[opacity,transform] duration-150 ease-[var(--ease-out)] ${
+														selected ? "scale-100 opacity-100" : "scale-95 opacity-0"
+													}`}
+												></span>
+											</span>
+										{/if}
 										<span class={`text-[16px] leading-[1.45] ${selected ? "font-medium" : ""}`}>
 											{choice}
 										</span>
 									</label>
 								{/each}
 							</div>
+							{#if qError}
+								<p role="alert" class="text-[13px] font-medium text-critical">
+									{qError}
+								</p>
+							{/if}
 						</fieldset>
 					{/each}
 
@@ -561,3 +656,11 @@
 		</div>
 	{/if}
 </main>
+
+<style>
+	@media (hover: hover) and (pointer: fine) {
+		.quiz-choice:not(.quiz-choice-selected):hover {
+			background-color: var(--color-surface-alt);
+		}
+	}
+</style>

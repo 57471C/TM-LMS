@@ -5,7 +5,7 @@ import {
 	rgb,
 	StandardFonts,
 } from "pdf-lib";
-import type { Review } from "./player";
+import { formatChoices, isQuestionCorrect, type Review } from "./player";
 
 export const ACKNOWLEDGMENT_TEXT =
 	"I acknowledge that I have completed the designated training module and associated materials in their entirety. I have read, understood, and agree to adhere to the safety standards, operational guidelines, and required procedures outlined within this training. I understand my responsibilities regarding these practices and commit to helping maintain a safe and secure work environment.";
@@ -223,9 +223,7 @@ export async function buildCertificate(
 	).length;
 	const allQuestions = review.segments.flatMap((s) => s.questions);
 	const totalQuestions = allQuestions.length;
-	const correctQuestions = allQuestions.filter(
-		(q) => q.chosen_index === q.correct_index,
-	).length;
+	const correctQuestions = allQuestions.filter((q) => isQuestionCorrect(q)).length;
 	const scorePct =
 		totalQuestions > 0
 			? Math.round((correctQuestions / totalQuestions) * 100)
@@ -561,8 +559,8 @@ export async function buildCertificate(
 			});
 
 			const segTotal = item.segment.questions.length;
-			const segCorrect = item.segment.questions.filter(
-				(q) => q.chosen_index === q.correct_index,
+			const segCorrect = item.segment.questions.filter((q) =>
+				isQuestionCorrect(q),
 			).length;
 			const scoreStr = `${segCorrect}/${segTotal}`;
 			const scoreSize = listPreset.textSize < 9 ? 8.5 : 9;
@@ -876,9 +874,16 @@ export async function buildCertificate(
 					preset.promptSize,
 					CONTENT_W - 16,
 				);
-				const chosen = question.choices[question.chosen_index] ?? "(no answer)";
-				const correct = question.choices[question.correct_index] ?? "";
-				const right = question.chosen_index === question.correct_index;
+				const chosen = formatChoices(
+					question.choices,
+					question.chosen_indices,
+				);
+				const correct = formatChoices(
+					question.choices,
+					question.correct_indices,
+					"",
+				);
+				const right = isQuestionCorrect(question);
 				const answerLines = wrap(
 					`Answer: ${chosen}${right ? "" : " (not the keyed answer)"}`,
 					font,
@@ -1016,9 +1021,9 @@ function measureQuestion(
 		preset.promptSize,
 		CONTENT_W - 16,
 	);
-	const chosen = question.choices[question.chosen_index] ?? "(no answer)";
-	const correct = question.choices[question.correct_index] ?? "";
-	const right = question.chosen_index === question.correct_index;
+	const chosen = formatChoices(question.choices, question.chosen_indices);
+	const correct = formatChoices(question.choices, question.correct_indices, "");
+	const right = isQuestionCorrect(question);
 	const answerLines = wrap(
 		`Answer: ${chosen}${right ? "" : " (not the keyed answer)"}`,
 		font,

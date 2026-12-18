@@ -3,6 +3,7 @@
 	import {
 		AlertTriangle,
 		ArrowLeft,
+		Check,
 		CheckCircle2,
 		ChevronDown,
 		LayoutGrid,
@@ -38,7 +39,11 @@
 		created_at: string;
 		resolved_at: string | null;
 	};
-	type DraftQuestion = { prompt: string; choices: string[]; correct_index: number };
+	type DraftQuestion = {
+		prompt: string;
+		choices: string[];
+		correct_indices: number[];
+	};
 	type DraftSegment = {
 		title: string;
 		start_seconds: number;
@@ -98,6 +103,9 @@
 		if (activeTab === "maintenance") return "Maintenance & Updates";
 		return "Training Modules";
 	});
+	const totalDraftQuestions = $derived(
+		segments.reduce((sum, segment) => sum + segment.questions.length, 0),
+	);
 	const allWorkAreaOptions = $derived.by(() => {
 		const map = new Map<string, string>();
 		for (const area of availableWorkAreas) {
@@ -193,7 +201,7 @@
 	}
 
 	function blankQuestion(): DraftQuestion {
-		return { prompt: "", choices: ["", ""], correct_index: 0 };
+		return { prompt: "", choices: ["", ""], correct_indices: [0] };
 	}
 
 	function blankSegment(): DraftSegment {
@@ -209,36 +217,47 @@
 		question.choices.push("");
 	}
 
-	function removeChoice(question: DraftQuestion, index: number) {
-		if (question.choices.length <= 2) return;
-		question.choices.splice(index, 1);
-		if (index < question.correct_index) {
-			question.correct_index -= 1;
-		} else if (index === question.correct_index) {
-			question.correct_index = Math.min(index, question.choices.length - 1);
+	function toggleCorrectChoice(question: DraftQuestion, index: number) {
+		if (question.correct_indices.includes(index)) {
+			question.correct_indices = question.correct_indices.filter((i) => i !== index);
+		} else {
+			question.correct_indices = [...question.correct_indices, index].sort(
+				(a, b) => a - b,
+			);
 		}
 	}
 
+	function removeChoice(question: DraftQuestion, index: number) {
+		if (question.choices.length <= 2) return;
+		question.choices.splice(index, 1);
+		question.correct_indices = question.correct_indices
+			.filter((i) => i !== index)
+			.map((i) => (i > index ? i - 1 : i));
+	}
+
 	function normalizeQuestion(question: DraftQuestion):
-		| { ok: true; choices: string[]; correct_index: number }
+		| { ok: true; choices: string[]; correct_indices: number[] }
 		| { ok: false; message: string } {
 		const trimmed = question.choices.map((choice) => choice.trim());
-		const selected = trimmed[question.correct_index];
-		if (!selected) {
-			return { ok: false, message: "select a filled choice as the correct answer." };
-		}
+		const correctSet = new Set(question.correct_indices);
 		const choices: string[] = [];
-		let correctIndex = 0;
+		const correctIndices: number[] = [];
 		for (let index = 0; index < trimmed.length; index += 1) {
 			const choice = trimmed[index];
 			if (!choice) continue;
-			if (index === question.correct_index) correctIndex = choices.length;
+			if (correctSet.has(index)) correctIndices.push(choices.length);
 			choices.push(choice);
 		}
 		if (choices.length < 2) {
 			return { ok: false, message: "enter at least two choices." };
 		}
-		return { ok: true, choices, correct_index: correctIndex };
+		if (correctIndices.length === 0) {
+			return {
+				ok: false,
+				message: "mark at least one filled choice as correct.",
+			};
+		}
+		return { ok: true, choices, correct_indices: correctIndices };
 	}
 
 	async function load() {
@@ -478,7 +497,7 @@
 					title: string;
 					start_seconds: number;
 					gate_seconds: number;
-					questions: { prompt: string; choices: string[]; correct_index: number }[];
+					questions: { prompt: string; choices: string[]; correct_indices: number[] }[];
 				}[];
 			}>(`/api/admin/modules/${item.id}`);
 			editing = detail.id;
@@ -497,14 +516,17 @@
 				questions: segment.questions.map((question) => {
 					const choices = [...question.choices];
 					while (choices.length < 2) choices.push("");
-					const correctIndex =
-						question.correct_index >= 0 && question.correct_index < choices.length
-							? question.correct_index
-							: 0;
+					const correctIndices = Array.from(
+						new Set(
+							question.correct_indices.filter(
+								(idx) => idx >= 0 && idx < choices.length,
+							),
+						),
+					).sort((a, b) => a - b);
 					return {
 						prompt: question.prompt,
 						choices,
-						correct_index: correctIndex,
+						correct_indices: correctIndices.length > 0 ? correctIndices : [0],
 					};
 				}),
 			}));
@@ -532,7 +554,7 @@
 					questions.push({
 						prompt: segment.questions[qIndex].prompt,
 						choices: normalized.choices,
-						correct_index: normalized.correct_index,
+						correct_indices: normalized.correct_indices,
 					});
 				}
 				payloadSegments.push({
@@ -1127,356 +1149,407 @@
 	<Modal
 		open={modalOpen}
 		title={editing ? `Edit Module · ${docId || "Module"}` : "Create Training Module"}
+		maxWidth="max-w-6xl"
+		bodyClass="flex-1 min-h-0 overflow-y-auto p-0 lg:flex lg:flex-col lg:overflow-hidden"
 		onclose={() => {
 			modalOpen = false;
 			resetForm();
 		}}
 	>
-		<form id="module-modal-form" class="space-y-4" onsubmit={saveModule}>
+		<form
+			id="module-modal-form"
+			class="flex flex-col lg:min-h-0 lg:flex-1"
+			onsubmit={saveModule}
+		>
 			{#if modalError}
-				<div
-					role="alert"
-					tabindex="-1"
-					class="rounded-md border border-critical-border bg-critical-bg px-3.5 py-2.5 text-[13px] font-medium text-critical"
-				>
-					{modalError}
+				<div class="shrink-0 px-5 pt-4">
+					<div
+						role="alert"
+						tabindex="-1"
+						class="rounded-md border border-critical-border bg-critical-bg px-3.5 py-2.5 text-[13px] font-medium text-critical"
+					>
+						{modalError}
+					</div>
 				</div>
 			{/if}
 
-			<div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
-				<div>
-					<label for="m-docid" class="mb-1 block text-[12px] font-semibold text-ink">
-						DocID
-					</label>
-					<input
-						id="m-docid"
-						type="text"
-						bind:value={docId}
-						class="field-input h-[40px] font-mono text-[13px]"
-					/>
-				</div>
-				<div class="sm:col-span-2">
-					<label for="m-title" class="mb-1 block text-[12px] font-semibold text-ink">
-						Module Title
-					</label>
-					<input
-						id="m-title"
-						type="text"
-						bind:value={title}
-						class="field-input h-[40px] text-[13px]"
-					/>
-				</div>
-			</div>
+			<div class="grid grid-cols-1 lg:min-h-0 lg:flex-1 lg:grid-cols-[380px_1fr]">
+				<!-- Left Pane: Module Details & Work Area Allocation -->
+				<div class="space-y-4 border-b border-border-subtle bg-canvas/40 p-5 lg:overflow-y-auto lg:border-b-0 lg:border-r">
+					<div>
+						<label for="m-docid" class="mb-1 block text-[12px] font-semibold text-ink">
+							DocID
+						</label>
+						<input
+							id="m-docid"
+							type="text"
+							bind:value={docId}
+							class="field-input h-[40px] font-mono text-[13px]"
+						/>
+					</div>
 
-			<div class="space-y-2">
-				<div class="flex items-center justify-between gap-2">
-					<span class="block text-[12px] font-semibold text-ink">
-						Work Areas (none selected = all)
-					</span>
-					{#if selectedWorkAreas.length > 0}
-						<span class="text-[12px] font-medium text-navy tabular-nums">
-							{selectedWorkAreas.length} selected
-						</span>
-					{/if}
-				</div>
+					<div>
+						<label for="m-title" class="mb-1 block text-[12px] font-semibold text-ink">
+							Module Title
+						</label>
+						<input
+							id="m-title"
+							type="text"
+							bind:value={title}
+							class="field-input h-[40px] text-[13px]"
+						/>
+					</div>
 
-				<div class="flex min-h-[40px] flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-white px-3 py-1.5">
-					<div class="flex flex-1 flex-wrap items-center gap-1.5">
-						{#if selectedWorkAreas.length === 0}
+					<div>
+						<label for="m-file" class="mb-1 block text-[12px] font-semibold text-ink">
+							MP4 Filename
+						</label>
+						<input
+							id="m-file"
+							type="text"
+							bind:value={filename}
+							class="field-input h-[40px] font-mono text-[13px]"
+						/>
+					</div>
+
+					<label class="flex h-[40px] cursor-pointer items-center gap-2 rounded-md border border-border-subtle bg-surface px-3 text-[13px] font-semibold text-ink">
+						<input type="checkbox" bind:checked={visible} class="h-4 w-4 accent-navy" />
+						<span>Visible in Staff Catalog</span>
+					</label>
+
+					<div class="space-y-2 pt-1">
+						<div class="flex items-center justify-between gap-2">
+							<span class="block text-[12px] font-semibold text-ink">
+								Work Areas (none selected = all)
+							</span>
+							{#if selectedWorkAreas.length > 0}
+								<span class="text-[12px] font-medium text-navy tabular-nums">
+									{selectedWorkAreas.length} selected
+								</span>
+							{/if}
+						</div>
+
+						<div class="flex min-h-[40px] flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-white px-3 py-1.5">
+							<div class="flex flex-1 flex-wrap items-center gap-1.5">
+								{#if selectedWorkAreas.length === 0}
+									<button
+										type="button"
+										onclick={() => (workAreaPickerOpen = !workAreaPickerOpen)}
+										class="text-left text-[13px] text-ink-secondary"
+									>
+										All work areas (all staff)
+									</button>
+								{:else}
+									{#each selectedWorkAreas as area}
+										<span class="inline-flex items-center gap-1 rounded bg-navy-tint px-2 py-0.5 text-[12px] font-medium text-navy">
+											<span>{area}</span>
+											<button
+												type="button"
+												onclick={() => toggleWorkArea(area)}
+												aria-label={`Remove ${area}`}
+												class="rounded p-0.5 text-navy hover:bg-navy/10"
+											>
+												<X class="h-3 w-3" strokeWidth={2} aria-hidden="true" />
+											</button>
+										</span>
+									{/each}
+								{/if}
+							</div>
 							<button
 								type="button"
 								onclick={() => (workAreaPickerOpen = !workAreaPickerOpen)}
-								class="text-left text-[13px] text-ink-secondary"
+								aria-expanded={workAreaPickerOpen}
+								class="inline-flex shrink-0 items-center gap-1 rounded px-2 py-1 text-[12px] font-semibold text-navy hover:bg-navy-tint"
 							>
-								All work areas (all staff)
+								<span>{workAreaPickerOpen ? "Done" : "Select"}</span>
+								<ChevronDown
+									class={`h-3.5 w-3.5 transition-transform duration-150 ${workAreaPickerOpen ? "rotate-180" : ""}`}
+									strokeWidth={2}
+									aria-hidden="true"
+								/>
 							</button>
-						{:else}
-							{#each selectedWorkAreas as area}
-								<span class="inline-flex items-center gap-1 rounded bg-navy-tint px-2 py-0.5 text-[12px] font-medium text-navy">
-									<span>{area}</span>
-									<button
-										type="button"
-										onclick={() => toggleWorkArea(area)}
-										aria-label={`Remove ${area}`}
-										class="rounded p-0.5 text-navy hover:bg-navy/10"
-									>
-										<X class="h-3 w-3" strokeWidth={2} aria-hidden="true" />
-									</button>
-								</span>
-							{/each}
-						{/if}
-					</div>
-					<button
-						type="button"
-						onclick={() => (workAreaPickerOpen = !workAreaPickerOpen)}
-						aria-expanded={workAreaPickerOpen}
-						class="inline-flex shrink-0 items-center gap-1 rounded px-2 py-1 text-[12px] font-semibold text-navy hover:bg-navy-tint"
-					>
-						<span>{workAreaPickerOpen ? "Done" : "Select"}</span>
-						<ChevronDown
-							class={`h-3.5 w-3.5 transition-transform duration-150 ${workAreaPickerOpen ? "rotate-180" : ""}`}
-							strokeWidth={2}
-							aria-hidden="true"
-						/>
-					</button>
-				</div>
-
-				{#if workAreaPickerOpen}
-					<div class="space-y-2.5 rounded-lg border border-border bg-canvas p-3">
-						<div class="flex flex-wrap items-center gap-2">
-							<input
-								type="text"
-								bind:value={workAreaQuery}
-								placeholder="Filter work areas…"
-								class="field-input h-[34px] flex-1 bg-white text-[13px]"
-							/>
-							{#if selectedWorkAreas.length > 0}
-								<button
-									type="button"
-									onclick={() => (selectedWorkAreas = [])}
-									class="btn btn-secondary h-[34px] px-2.5 text-[12px]"
-								>
-									Clear (All)
-								</button>
-							{/if}
 						</div>
 
-						{#if filteredWorkAreas.length === 0}
-							<p class="py-2 text-center text-[12px] text-ink-muted">
-								No matching work areas. Add one below.
-							</p>
-						{:else}
-							<div class="grid max-h-52 grid-cols-1 gap-1 overflow-y-auto pr-1 sm:grid-cols-2">
-								{#each filteredWorkAreas as area}
-									{@const checked = hasWorkArea(area)}
-									<div
-										class={`flex items-center justify-between gap-1 rounded px-2 py-1 text-[12px] transition-colors ${
-											checked
-												? "bg-navy-tint font-medium text-navy"
-												: "text-ink hover:bg-white"
-										}`}
-									>
-										<label class="flex min-w-0 flex-1 cursor-pointer items-center gap-2 py-0.5">
-											<input
-												type="checkbox"
-												{checked}
-												onchange={() => toggleWorkArea(area)}
-												class="h-3.5 w-3.5 shrink-0 accent-navy"
-											/>
-											<span class="truncate leading-snug">{area}</span>
-										</label>
+						{#if workAreaPickerOpen}
+							<div class="space-y-2.5 rounded-lg border border-border bg-surface p-3">
+								<div class="flex flex-wrap items-center gap-2">
+									<input
+										type="text"
+										bind:value={workAreaQuery}
+										placeholder="Filter work areas…"
+										class="field-input h-[34px] flex-1 bg-white text-[13px]"
+									/>
+									{#if selectedWorkAreas.length > 0}
 										<button
 											type="button"
-											disabled={deletingWorkArea === area}
-											onclick={() => void removeWorkArea(area)}
-											aria-label={`Delete ${area}`}
-											title={`Delete ${area}`}
-											class="shrink-0 rounded p-1 text-ink-muted transition-colors hover:bg-critical-bg hover:text-critical disabled:opacity-40"
+											onclick={() => (selectedWorkAreas = [])}
+											class="btn btn-secondary h-[34px] px-2.5 text-[12px]"
 										>
-											<Trash2 class="h-3.5 w-3.5" strokeWidth={2} aria-hidden="true" />
+											Clear (All)
 										</button>
-									</div>
-								{/each}
-							</div>
-						{/if}
+									{/if}
+								</div>
 
-						<div class="flex items-center gap-2 border-t border-border-subtle pt-2.5">
-							<input
-								type="text"
-								bind:value={newWorkArea}
-								placeholder="Add new work area…"
-								onkeydown={(event) => {
-									if (event.key === "Enter") {
-										event.preventDefault();
-										void addCustomWorkArea();
-									}
-								}}
-								class="field-input h-[34px] flex-1 bg-white text-[13px]"
-							/>
-							<button
-								type="button"
-								disabled={addingWorkArea || !newWorkArea.trim()}
-								onclick={() => void addCustomWorkArea()}
-								class="btn btn-secondary h-[34px] px-3 text-[12px]"
-							>
-								<Plus class="h-3.5 w-3.5" strokeWidth={2} aria-hidden="true" />
-								<span>{addingWorkArea ? "Adding…" : "Add"}</span>
-							</button>
-						</div>
-					</div>
-				{/if}
-			</div>
-
-			<div class="grid grid-cols-1 items-end gap-3 sm:grid-cols-2">
-				<div>
-					<label for="m-file" class="mb-1 block text-[12px] font-semibold text-ink">
-						MP4 Filename
-					</label>
-					<input
-						id="m-file"
-						type="text"
-						bind:value={filename}
-						class="field-input h-[40px] font-mono text-[13px]"
-					/>
-				</div>
-				<label class="flex h-[40px] cursor-pointer items-center gap-2 rounded-md border border-border-subtle bg-canvas px-3 text-[13px] font-semibold text-ink">
-					<input type="checkbox" bind:checked={visible} class="h-4 w-4 accent-navy" />
-					<span>Visible in Staff Catalog</span>
-				</label>
-			</div>
-
-			<div class="space-y-3 border-t border-border-subtle pt-4">
-				<div class="flex items-center justify-between">
-					<h3 class="font-display text-[14px] font-semibold text-ink">
-						Segments &amp; Quiz Checkpoints
-					</h3>
-					<button
-						type="button"
-						onclick={() => segments.push(blankSegment())}
-						class="btn btn-secondary h-[32px] px-2.5 text-[12px]"
-					>
-						<Plus class="h-3.5 w-3.5" strokeWidth={2} aria-hidden="true" />
-						<span>Add Segment</span>
-					</button>
-				</div>
-
-				{#each segments as segment, sIndex}
-					<fieldset class="space-y-3 rounded-lg border border-border bg-canvas p-3.5">
-						<div class="flex items-center justify-between gap-2">
-							<legend class="text-[12px] font-bold uppercase tracking-[0.04em] text-navy">
-								Segment {sIndex + 1}
-							</legend>
-							{#if segments.length > 1}
-								<button
-									type="button"
-									onclick={() => segments.splice(sIndex, 1)}
-									aria-label={`Remove segment ${sIndex + 1}`}
-									class="btn btn-ghost h-7 px-2 text-[11px] text-critical"
-								>
-									<Trash2 class="h-3.5 w-3.5" strokeWidth={2} aria-hidden="true" />
-									<span>Remove</span>
-								</button>
-							{/if}
-						</div>
-
-						<div class="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
-							<div class="sm:col-span-1">
-								<label for={`seg-title-${sIndex}`} class="mb-1 block text-[11px] font-semibold text-ink-secondary">
-									Title
-								</label>
-								<input
-									id={`seg-title-${sIndex}`}
-									type="text"
-									bind:value={segment.title}
-									class="field-input h-[36px] text-[13px]"
-								/>
-							</div>
-							<div>
-								<label for={`seg-start-${sIndex}`} class="mb-1 block text-[11px] font-semibold text-ink-secondary">
-									Start (s)
-								</label>
-								<input
-									id={`seg-start-${sIndex}`}
-									type="number"
-									step="0.1"
-									bind:value={segment.start_seconds}
-									class="field-input h-[36px] font-mono text-[13px]"
-								/>
-							</div>
-							<div>
-								<label for={`seg-cp-${sIndex}`} class="mb-1 block text-[11px] font-semibold text-ink-secondary">
-									Checkpoint (s)
-								</label>
-								<input
-									id={`seg-cp-${sIndex}`}
-									type="number"
-									step="0.1"
-									bind:value={segment.gate_seconds}
-									class="field-input h-[36px] font-mono text-[13px]"
-								/>
-							</div>
-						</div>
-
-						<div class="space-y-2 border-t border-border-subtle pt-2.5">
-							{#each segment.questions as question, qIndex}
-								<div class="space-y-2 rounded-md border border-border-subtle bg-surface p-2.5">
-									<div class="flex items-center justify-between gap-2">
-										<span class="text-[11px] font-semibold text-ink-muted">
-											Question {qIndex + 1}
-										</span>
-										{#if segment.questions.length > 1}
-											<button
-												type="button"
-												onclick={() => segment.questions.splice(qIndex, 1)}
-												class="text-[11px] font-semibold text-critical hover:underline"
+								{#if filteredWorkAreas.length === 0}
+									<p class="py-2 text-center text-[12px] text-ink-muted">
+										No matching work areas. Add one below.
+									</p>
+								{:else}
+									<div class="grid max-h-56 grid-cols-1 gap-1 overflow-y-auto pr-1">
+										{#each filteredWorkAreas as area}
+											{@const checked = hasWorkArea(area)}
+											<div
+												class={`flex items-center justify-between gap-1 rounded px-2 py-1 text-[12px] transition-colors ${
+													checked
+														? "bg-navy-tint font-medium text-navy"
+														: "text-ink hover:bg-canvas"
+												}`}
 											>
-												Remove
-											</button>
-										{/if}
-									</div>
-									<div>
-										<label for={`q-p-${sIndex}-${qIndex}`} class="mb-1 block text-[11px] font-semibold text-ink-secondary">
-											Prompt
-										</label>
-										<input
-											id={`q-p-${sIndex}-${qIndex}`}
-											type="text"
-											bind:value={question.prompt}
-											class="field-input h-[36px] text-[13px]"
-										/>
-									</div>
-									<div class="space-y-1.5">
-										<p class="text-[11px] font-semibold text-ink-secondary">Choices</p>
-										{#each question.choices as _, cIndex}
-											<div class="flex items-center gap-2">
-												<label class="flex h-[36px] shrink-0 items-center gap-1.5 text-[11px] font-semibold text-ink-secondary">
+												<label class="flex min-w-0 flex-1 cursor-pointer items-center gap-2 py-0.5">
 													<input
-														type="radio"
-														name={`correct-${sIndex}-${qIndex}`}
-														checked={question.correct_index === cIndex}
-														onchange={() => (question.correct_index = cIndex)}
-														class="h-4 w-4 shrink-0 accent-navy"
+														type="checkbox"
+														{checked}
+														onchange={() => toggleWorkArea(area)}
+														class="h-3.5 w-3.5 shrink-0 accent-navy"
 													/>
-													<span>Correct</span>
+													<span class="truncate leading-snug">{area}</span>
 												</label>
-												<input
-													id={`q-c-${sIndex}-${qIndex}-${cIndex}`}
-													type="text"
-													bind:value={question.choices[cIndex]}
-													aria-label={`Choice ${cIndex + 1}`}
-													class="field-input h-[36px] min-w-0 flex-1 text-[13px]"
-												/>
-												{#if question.choices.length > 2}
-													<button
-														type="button"
-														onclick={() => removeChoice(question, cIndex)}
-														class="btn btn-ghost h-[36px] shrink-0 px-2 text-[11px] text-critical"
-													>
-														Remove
-													</button>
-												{/if}
+												<button
+													type="button"
+													disabled={deletingWorkArea === area}
+													onclick={() => void removeWorkArea(area)}
+													aria-label={`Delete ${area}`}
+													title={`Delete ${area}`}
+													class="shrink-0 rounded p-1 text-ink-muted transition-colors hover:bg-critical-bg hover:text-critical disabled:opacity-40"
+												>
+													<Trash2 class="h-3.5 w-3.5" strokeWidth={2} aria-hidden="true" />
+												</button>
 											</div>
 										{/each}
-										<button
-											type="button"
-											onclick={() => addChoice(question)}
-											class="text-[12px] font-semibold text-navy-light hover:underline"
-										>
-											+ Add Choice
-										</button>
 									</div>
+								{/if}
+
+								<div class="flex items-center gap-2 border-t border-border-subtle pt-2.5">
+									<input
+										type="text"
+										bind:value={newWorkArea}
+										placeholder="Add new work area…"
+										onkeydown={(event) => {
+											if (event.key === "Enter") {
+												event.preventDefault();
+												void addCustomWorkArea();
+											}
+										}}
+										class="field-input h-[34px] flex-1 bg-white text-[13px]"
+									/>
+									<button
+										type="button"
+										disabled={addingWorkArea || !newWorkArea.trim()}
+										onclick={() => void addCustomWorkArea()}
+										class="btn btn-secondary h-[34px] px-3 text-[12px]"
+									>
+										<Plus class="h-3.5 w-3.5" strokeWidth={2} aria-hidden="true" />
+										<span>{addingWorkArea ? "Adding…" : "Add"}</span>
+									</button>
 								</div>
-							{/each}
-							<button
-								type="button"
-								onclick={() => segment.questions.push(blankQuestion())}
-								class="text-[12px] font-semibold text-navy-light hover:underline"
-							>
-								+ Add Question
-							</button>
+							</div>
+						{/if}
+					</div>
+				</div>
+
+				<!-- Right Pane: Segments & Quiz Checkpoints -->
+				<div class="space-y-3 p-5 lg:overflow-y-auto">
+					<div class="flex flex-wrap items-center justify-between gap-2">
+						<div class="flex flex-wrap items-center gap-2">
+							<h3 class="font-display text-[14px] font-semibold text-ink">
+								Segments &amp; Quiz Checkpoints
+							</h3>
+							<span class="rounded-full border border-border-subtle bg-surface-alt px-2.5 py-0.5 text-[11px] font-semibold text-ink-secondary tabular-nums">
+								{segments.length} {segments.length === 1 ? "segment" : "segments"} · {totalDraftQuestions} {totalDraftQuestions === 1 ? "question" : "questions"}
+							</span>
 						</div>
-					</fieldset>
-				{/each}
+						<button
+							type="button"
+							onclick={() => segments.push(blankSegment())}
+							class="btn btn-secondary h-[32px] px-2.5 text-[12px]"
+						>
+							<Plus class="h-3.5 w-3.5" strokeWidth={2} aria-hidden="true" />
+							<span>Add Segment</span>
+						</button>
+					</div>
+
+					{#each segments as segment, sIndex}
+						<fieldset class="space-y-3 rounded-lg border border-border bg-canvas p-3.5">
+							<div class="flex items-center justify-between gap-2">
+								<legend class="text-[12px] font-bold uppercase tracking-[0.04em] text-navy">
+									Segment {sIndex + 1}
+								</legend>
+								{#if segments.length > 1}
+									<button
+										type="button"
+										onclick={() => segments.splice(sIndex, 1)}
+										aria-label={`Remove segment ${sIndex + 1}`}
+										class="btn btn-ghost h-7 px-2 text-[11px] text-critical"
+									>
+										<Trash2 class="h-3.5 w-3.5" strokeWidth={2} aria-hidden="true" />
+										<span>Remove</span>
+									</button>
+								{/if}
+							</div>
+
+							<div class="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+								<div class="sm:col-span-1">
+									<label for={`seg-title-${sIndex}`} class="mb-1 block text-[11px] font-semibold text-ink-secondary">
+										Title
+									</label>
+									<input
+										id={`seg-title-${sIndex}`}
+										type="text"
+										bind:value={segment.title}
+										class="field-input h-[36px] text-[13px]"
+									/>
+								</div>
+								<div>
+									<label for={`seg-start-${sIndex}`} class="mb-1 block text-[11px] font-semibold text-ink-secondary">
+										Start (s)
+									</label>
+									<input
+										id={`seg-start-${sIndex}`}
+										type="number"
+										step="0.1"
+										bind:value={segment.start_seconds}
+										class="field-input h-[36px] font-mono text-[13px]"
+									/>
+								</div>
+								<div>
+									<label for={`seg-cp-${sIndex}`} class="mb-1 block text-[11px] font-semibold text-ink-secondary">
+										Checkpoint (s)
+									</label>
+									<input
+										id={`seg-cp-${sIndex}`}
+										type="number"
+										step="0.1"
+										bind:value={segment.gate_seconds}
+										class="field-input h-[36px] font-mono text-[13px]"
+									/>
+								</div>
+							</div>
+
+							<div class="space-y-2 border-t border-border-subtle pt-2.5">
+								{#each segment.questions as question, qIndex}
+									{@const correctCount = question.correct_indices.length}
+									<div class="space-y-2.5 rounded-md border border-border-subtle bg-surface p-3">
+										<div class="flex flex-wrap items-center justify-between gap-2">
+											<div class="flex items-center gap-2">
+												<span class="text-[11px] font-semibold text-ink-muted">
+													Question {qIndex + 1}
+												</span>
+												{#if correctCount === 0}
+													<span class="rounded-full border border-critical-border bg-critical-bg px-2 py-0.5 text-[11px] font-semibold text-critical">
+														Mark at least 1 correct
+													</span>
+												{:else if correctCount === 1}
+													<span class="rounded-full border border-border-subtle bg-surface-alt px-2 py-0.5 text-[11px] font-medium text-ink-secondary">
+														Single choice
+													</span>
+												{:else}
+													<span class="rounded-full border border-navy-tint-border bg-navy-tint px-2 py-0.5 text-[11px] font-semibold text-navy tabular-nums">
+														Multi-select · {correctCount} correct
+													</span>
+												{/if}
+											</div>
+											{#if segment.questions.length > 1}
+												<button
+													type="button"
+													onclick={() => segment.questions.splice(qIndex, 1)}
+													class="text-[11px] font-semibold text-critical hover:underline"
+												>
+													Remove
+												</button>
+											{/if}
+										</div>
+										<div>
+											<label for={`q-p-${sIndex}-${qIndex}`} class="mb-1 block text-[11px] font-semibold text-ink-secondary">
+												Prompt
+											</label>
+											<input
+												id={`q-p-${sIndex}-${qIndex}`}
+												type="text"
+												bind:value={question.prompt}
+												class="field-input h-[36px] text-[13px]"
+											/>
+										</div>
+										<div class="space-y-1.5">
+											<p class="text-[11px] font-semibold text-ink-secondary">
+												Choices (check all correct answers)
+											</p>
+											{#each question.choices as _, cIndex}
+												{@const isCorrect = question.correct_indices.includes(cIndex)}
+												<div class="flex items-center gap-2">
+													<label
+														class={`inline-flex h-[36px] shrink-0 cursor-pointer items-center gap-1.5 rounded-md border px-2.5 text-[11px] font-semibold transition-[background-color,border-color,color,transform] duration-150 ease-[var(--ease-out)] active:scale-[0.97] focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-navy ${
+															isCorrect
+																? "border-compliant-border bg-compliant-bg text-compliant"
+																: "border-border bg-surface text-ink-secondary hover:bg-surface-alt"
+														}`}
+													>
+														<input
+															type="checkbox"
+															checked={isCorrect}
+															onchange={() => toggleCorrectChoice(question, cIndex)}
+															class="sr-only"
+														/>
+														<span
+															aria-hidden="true"
+															class={`flex h-4 w-4 shrink-0 items-center justify-center rounded border transition-colors duration-150 ease-[var(--ease-out)] ${
+																isCorrect
+																	? "border-compliant bg-compliant text-white"
+																	: "border-border bg-white text-transparent"
+															}`}
+														>
+															<Check class="h-3 w-3" strokeWidth={2.75} />
+														</span>
+														<span>Correct</span>
+													</label>
+													<input
+														id={`q-c-${sIndex}-${qIndex}-${cIndex}`}
+														type="text"
+														bind:value={question.choices[cIndex]}
+														aria-label={`Choice ${cIndex + 1}`}
+														class="field-input h-[36px] min-w-0 flex-1 text-[13px]"
+													/>
+													{#if question.choices.length > 2}
+														<button
+															type="button"
+															onclick={() => removeChoice(question, cIndex)}
+															class="btn btn-ghost h-[36px] shrink-0 px-2 text-[11px] text-critical"
+														>
+															Remove
+														</button>
+													{/if}
+												</div>
+											{/each}
+											<button
+												type="button"
+												onclick={() => addChoice(question)}
+												class="text-[12px] font-semibold text-navy-light hover:underline"
+											>
+												+ Add Choice
+											</button>
+										</div>
+									</div>
+								{/each}
+								<button
+									type="button"
+									onclick={() => segment.questions.push(blankQuestion())}
+									class="text-[12px] font-semibold text-navy-light hover:underline"
+								>
+									+ Add Question
+								</button>
+							</div>
+						</fieldset>
+					{/each}
+				</div>
 			</div>
 		</form>
 

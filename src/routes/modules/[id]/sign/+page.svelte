@@ -12,7 +12,7 @@
 	import { ACKNOWLEDGMENT_TEXT, buildCertificate, certificateFilename } from "$lib/certificate";
 	import StatusBadge from "$lib/components/StatusBadge.svelte";
 	import { api } from "$lib/http";
-	import { bytesToBase64, type CompletionResult, type Review } from "$lib/player";
+	import { bytesToBase64, formatChoices, type CompletionResult, type Review } from "$lib/player";
 	import { loadStaff } from "$lib/staff";
 
 	const moduleId = $derived(page.params.id ?? "");
@@ -281,7 +281,7 @@
 								<div>
 									<p class="text-[16px] font-medium leading-[1.45] text-ink">{question.prompt}</p>
 									<p class="mt-0.5 text-[14px] text-ink-secondary">
-										Your answer: {question.choices[question.chosen_index] ?? "No answer"}
+										{question.chosen_indices.length > 1 ? "Your answers" : "Your answer"}: {formatChoices(question.choices, question.chosen_indices, "No answer")}
 									</p>
 								</div>
 							{/each}
