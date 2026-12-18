@@ -50,7 +50,12 @@ pub fn app(state: AppState) -> Router {
         .route("/api/admin/modules", get(admin_modules).post(save_module))
         .route("/api/admin/modules/{id}", get(admin_module))
         .route("/api/admin/modules/{id}/visible", post(set_module_visible))
-        .route("/api/admin/work-areas", get(admin_work_areas).post(add_work_area))
+        .route(
+            "/api/admin/work-areas",
+            get(admin_work_areas)
+                .post(add_work_area)
+                .delete(delete_work_area),
+        )
         .route("/api/admin/settings", get(get_settings).put(put_settings))
         .route("/api/admin/maintenance", post(set_maintenance))
         .route("/api/admin/update", post(admin_update))
@@ -1324,6 +1329,36 @@ async fn add_work_area(
     let canonical = state.db.upsert_work_area(name).await?;
     let work_areas = state.db.list_work_areas().await?;
     Ok(Json(json!({ "name": canonical, "work_areas": work_areas })))
+}
+
+#[derive(Deserialize)]
+struct WorkAreaQuery {
+    name: String,
+}
+
+async fn delete_work_area(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<WorkAreaQuery>,
+) -> Result<Json<Value>, ApiError> {
+    require_admin(&headers, &state.session_secret)?;
+    let name = query.name.trim();
+    if name.is_empty() {
+        return Err(ApiError::bad("Work area name is required"));
+    }
+    let in_use = state.db.modules_using_work_area(name).await?;
+    if !in_use.is_empty() {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            format!(
+                "Cannot remove \"{name}\" because it is assigned to: {}. Remove it from those modules first.",
+                in_use.join(", ")
+            ),
+        ));
+    }
+    state.db.delete_work_area(name).await?;
+    let work_areas = state.db.list_work_areas().await?;
+    Ok(Json(json!({ "work_areas": work_areas })))
 }
 
 async fn save_module(

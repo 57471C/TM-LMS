@@ -112,6 +112,33 @@ impl Db {
         Ok(row.get("name"))
     }
 
+    pub async fn modules_using_work_area(&self, name: &str) -> anyhow::Result<Vec<String>> {
+        let client = self.pool.get().await?;
+        let rows = client
+            .query(
+                "SELECT doc_id
+                 FROM modules
+                 WHERE EXISTS (
+                     SELECT 1 FROM unnest(work_areas) AS a WHERE LOWER(a) = LOWER($1)
+                 )
+                 ORDER BY doc_id",
+                &[&name],
+            )
+            .await?;
+        Ok(rows.into_iter().map(|row| row.get("doc_id")).collect())
+    }
+
+    pub async fn delete_work_area(&self, name: &str) -> anyhow::Result<bool> {
+        let client = self.pool.get().await?;
+        let deleted = client
+            .execute(
+                "DELETE FROM work_areas WHERE LOWER(name) = LOWER($1)",
+                &[&name],
+            )
+            .await?;
+        Ok(deleted > 0)
+    }
+
     pub async fn completions_for_staff(
         &self,
         staff_id: &str,

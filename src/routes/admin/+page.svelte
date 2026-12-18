@@ -80,6 +80,7 @@
 	let workAreaQuery = $state("");
 	let newWorkArea = $state("");
 	let addingWorkArea = $state(false);
+	let deletingWorkArea = $state<string | null>(null);
 	let filename = $state("sample.mp4");
 	let visible = $state(true);
 	let editing = $state<string | null>(null);
@@ -165,6 +166,29 @@
 				err instanceof Error ? err.message : "Could not add work area";
 		} finally {
 			addingWorkArea = false;
+		}
+	}
+
+	async function removeWorkArea(area: string) {
+		if (deletingWorkArea) return;
+		if (!window.confirm(`Remove "${area}" from the work areas list?`)) return;
+		modalError = "";
+		deletingWorkArea = area;
+		try {
+			const res = await api<{ work_areas: string[] }>(
+				`/api/admin/work-areas?name=${encodeURIComponent(area)}`,
+				{ method: "DELETE" },
+			);
+			availableWorkAreas = res.work_areas;
+			const needle = area.trim().toLowerCase();
+			selectedWorkAreas = selectedWorkAreas.filter(
+				(item) => item.toLowerCase() !== needle,
+			);
+		} catch (err) {
+			modalError =
+				err instanceof Error ? err.message : "Could not delete work area";
+		} finally {
+			deletingWorkArea = null;
 		}
 	}
 
@@ -427,6 +451,7 @@
 		workAreaQuery = "";
 		newWorkArea = "";
 		addingWorkArea = false;
+		deletingWorkArea = null;
 		filename = "sample.mp4";
 		visible = true;
 		segments = [blankSegment()];
@@ -1224,21 +1249,33 @@
 							<div class="grid max-h-52 grid-cols-1 gap-1 overflow-y-auto pr-1 sm:grid-cols-2">
 								{#each filteredWorkAreas as area}
 									{@const checked = hasWorkArea(area)}
-									<label
-										class={`flex cursor-pointer items-center gap-2 rounded px-2 py-1.5 text-[12px] transition-colors ${
+									<div
+										class={`flex items-center justify-between gap-1 rounded px-2 py-1 text-[12px] transition-colors ${
 											checked
 												? "bg-navy-tint font-medium text-navy"
 												: "text-ink hover:bg-white"
 										}`}
 									>
-										<input
-											type="checkbox"
-											{checked}
-											onchange={() => toggleWorkArea(area)}
-											class="h-3.5 w-3.5 shrink-0 accent-navy"
-										/>
-										<span class="leading-snug">{area}</span>
-									</label>
+										<label class="flex min-w-0 flex-1 cursor-pointer items-center gap-2 py-0.5">
+											<input
+												type="checkbox"
+												{checked}
+												onchange={() => toggleWorkArea(area)}
+												class="h-3.5 w-3.5 shrink-0 accent-navy"
+											/>
+											<span class="truncate leading-snug">{area}</span>
+										</label>
+										<button
+											type="button"
+											disabled={deletingWorkArea === area}
+											onclick={() => void removeWorkArea(area)}
+											aria-label={`Delete ${area}`}
+											title={`Delete ${area}`}
+											class="shrink-0 rounded p-1 text-ink-muted transition-colors hover:bg-critical-bg hover:text-critical disabled:opacity-40"
+										>
+											<Trash2 class="h-3.5 w-3.5" strokeWidth={2} aria-hidden="true" />
+										</button>
+									</div>
 								{/each}
 							</div>
 						{/if}

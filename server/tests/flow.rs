@@ -480,6 +480,46 @@ async fn multi_work_areas_and_admin_work_areas() {
     assert!(list.contains(&"Production (PROD)"));
     assert!(list.contains(&"Accounts (ACC)"));
     assert!(list.contains(&"QHS"));
+    assert!(!list.contains(&"Warehouse"));
+    assert!(!list.contains(&"Workshop"));
+
+    let (status, _, conflict_del) = call(
+        &app,
+        "DELETE",
+        "/api/admin/work-areas?name=Workshop",
+        None,
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{conflict_del}");
+
+    let (status, _, added_tmp) = call(
+        &app,
+        "POST",
+        "/api/admin/work-areas",
+        Some(json!({"name": "Temp Area"})),
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(added_tmp["name"], "Temp Area");
+
+    let (status, _, del_tmp) = call(
+        &app,
+        "DELETE",
+        "/api/admin/work-areas?name=Temp%20Area",
+        None,
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let after_del: Vec<&str> = del_tmp["work_areas"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v.as_str())
+        .collect();
+    assert!(!after_del.contains(&"Temp Area"));
 
     let (status, _, added) = call(
         &app,
@@ -608,6 +648,16 @@ async fn multi_work_areas_and_admin_work_areas() {
         "POST",
         "/api/admin/modules",
         Some(make_payload(Some(&multi_id), vec![], false)),
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, _, _) = call(
+        &app,
+        "DELETE",
+        "/api/admin/work-areas?name=Warehouse",
+        None,
         Some(&cookie),
     )
     .await;
