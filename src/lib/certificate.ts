@@ -610,6 +610,88 @@ export async function buildCertificate(
 	// ============================================================
 	// PAGE 2+ — ASSESSMENT Q&A EVIDENCE ANNEX (FULL IDENTITY + 2-PAGE FIT)
 	// ============================================================
+	const signNameX = MARGIN_X;
+	const signNameW = 220;
+	const signSigX = signNameX + signNameW + 16;
+	const signSigW = 124;
+	const signDateX = signSigX + signSigW + 16;
+	const signDateW = MARGIN_X + CONTENT_W - signDateX;
+
+	const annexNameLines = wrap(review.staff_name, bold, 8, signNameW);
+	const annexDateLines = wrap(whenStr, bold, 8, signDateW);
+	const signExtraH =
+		Math.max(0, Math.max(annexNameLines.length, annexDateLines.length) - 2) *
+		9.5;
+	const signCaptionY = 56.5;
+	const signRuleY = 65;
+	const signStripTopY = 91 + signExtraH;
+	const annexFloorY = signStripTopY + 7;
+
+	const annexSigScale = Math.min(114 / signature.width, 21 / signature.height);
+	const annexSigW = signature.width * annexSigScale;
+	const annexSigH = signature.height * annexSigScale;
+
+	function renderAnnexSignOff(p: PDFPage) {
+		p.drawLine({
+			start: { x: MARGIN_X, y: signStripTopY },
+			end: { x: MARGIN_X + CONTENT_W, y: signStripTopY },
+			thickness: 0.5,
+			color: C.border,
+		});
+
+		const drawBottomAlignedLines = (lines: string[], x: number) => {
+			if (lines.length === 1) {
+				p.drawText(lines[0], {
+					x,
+					y: 69,
+					size: 8,
+					font: bold,
+					color: C.ink,
+				});
+				return;
+			}
+			for (let i = 0; i < lines.length; i += 1) {
+				p.drawText(lines[i], {
+					x,
+					y: 68.5 + (lines.length - 1 - i) * 9.5,
+					size: 8,
+					font: bold,
+					color: C.ink,
+				});
+			}
+		};
+
+		const drawColFooter = (x: number, w: number, caption: string) => {
+			p.drawLine({
+				start: { x, y: signRuleY },
+				end: { x: x + w, y: signRuleY },
+				thickness: 0.5,
+				color: C.rule,
+			});
+			p.drawText(caption, {
+				x,
+				y: signCaptionY,
+				size: 6.5,
+				font,
+				color: C.muted,
+			});
+		};
+
+		drawBottomAlignedLines(annexNameLines, signNameX);
+		drawColFooter(signNameX, signNameW, "Worker Name");
+
+		p.drawImage(signature, {
+			x: signSigX,
+			y: signRuleY + 2,
+			width: annexSigW,
+			height: annexSigH,
+		});
+		drawColFooter(signSigX, signSigW, "Worker Signature");
+
+		drawBottomAlignedLines(annexDateLines, signDateX);
+		drawColFooter(signDateX, signDateW, "Date & Time Signed");
+	}
+
 	function renderAnnexHeader(
 		p: PDFPage | null,
 	): number {
@@ -694,6 +776,7 @@ export async function buildCertificate(
 			}
 			const p = doc.addPage([PAGE_W, PAGE_H]);
 			drawFrame(p);
+			renderAnnexSignOff(p);
 			return { page: p, y: renderAnnexHeader(p) };
 		};
 
@@ -718,7 +801,7 @@ export async function buildCertificate(
 			const firstQH = firstQ
 				? measureQuestion(qCounter + 1, firstQ, font, bold, preset)
 				: 0;
-			if (annex.y - (segHeaderH + firstQH + 2) < FLOOR_Y) {
+			if (annex.y - (segHeaderH + firstQH + 2) < annexFloorY) {
 				annex = startPage();
 				pageCount += 1;
 			}
@@ -763,7 +846,7 @@ export async function buildCertificate(
 			for (const question of segment.questions) {
 				qCounter += 1;
 				const blockH = measureQuestion(qCounter, question, font, bold, preset);
-				if (annex.y - blockH < FLOOR_Y) {
+				if (annex.y - blockH < annexFloorY) {
 					annex = startPage();
 					pageCount += 1;
 					const contLines = wrap(
