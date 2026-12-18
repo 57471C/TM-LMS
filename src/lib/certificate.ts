@@ -22,20 +22,12 @@ const C = {
 	ink: rgb(15 / 255, 23 / 255, 42 / 255),
 	secondary: rgb(71 / 255, 85 / 255, 105 / 255),
 	muted: rgb(100 / 255, 116 / 255, 139 / 255),
-	surface: rgb(1, 1, 1),
-	canvas: rgb(248 / 255, 250 / 255, 252 / 255),
-	recessed: rgb(241 / 255, 245 / 255, 249 / 255),
+	rule: rgb(148 / 255, 163 / 255, 184 / 255),
 	border: rgb(203 / 255, 213 / 255, 225 / 255),
 	borderSubtle: rgb(226 / 255, 232 / 255, 240 / 255),
 	compliant: rgb(30 / 255, 123 / 255, 52 / 255),
-	compliantBg: rgb(226 / 255, 239 / 255, 218 / 255),
-	compliantBorder: rgb(184 / 255, 218 / 255, 176 / 255),
 	critical: rgb(185 / 255, 28 / 255, 28 / 255),
-	criticalBg: rgb(254 / 255, 226 / 255, 226 / 255),
-	criticalBorder: rgb(254 / 255, 202 / 255, 202 / 255),
 	warning: rgb(146 / 255, 64 / 255, 14 / 255),
-	warningBg: rgb(255 / 255, 251 / 255, 235 / 255),
-	warningBorder: rgb(253 / 255, 230 / 255, 138 / 255),
 };
 
 function pdfSafe(text: string): string {
@@ -44,8 +36,7 @@ function pdfSafe(text: string): string {
 		.replace(/[\u201C\u201D]/g, '"')
 		.replace(/[\u2013\u2014]/g, "-")
 		.replace(/\u2026/g, "...")
-		.replace(/\u00B7/g, "|")
-		.replace(/[^\t\n\r\x20-\x7E]/g, "?");
+		.replace(/[^\t\n\r\x20-\x7E\u00B7]/g, "?");
 }
 
 const ILLEGAL_FILENAME = /[\\/:*?"<>|]/g;
@@ -92,89 +83,108 @@ function wrap(
 	const words = pdfSafe(text).split(/\s+/).filter(Boolean);
 	const lines: string[] = [];
 	let line = "";
+	const pushToken = (token: string) => {
+		if (font.widthOfTextAtSize(token, size) <= maxWidth) {
+			lines.push(token);
+			return;
+		}
+		let chunk = "";
+		for (const ch of token) {
+			const nextChunk = chunk + ch;
+			if (font.widthOfTextAtSize(nextChunk, size) > maxWidth && chunk) {
+				lines.push(chunk);
+				chunk = ch;
+			} else {
+				chunk = nextChunk;
+			}
+		}
+		if (chunk) lines.push(chunk);
+	};
 	for (const word of words) {
 		const next = line ? `${line} ${word}` : word;
-		if (font.widthOfTextAtSize(next, size) > maxWidth && line) {
-			lines.push(line);
-			line = word;
-		} else {
+		if (font.widthOfTextAtSize(next, size) <= maxWidth) {
 			line = next;
+		} else {
+			if (line) lines.push(line);
+			if (font.widthOfTextAtSize(word, size) > maxWidth) {
+				pushToken(word);
+				line = "";
+			} else {
+				line = word;
+			}
 		}
 	}
 	if (line) lines.push(line);
 	return lines.length ? lines : [""];
 }
 
-function truncateToWidth(
-	text: string,
-	font: PDFFont,
-	size: number,
-	maxWidth: number,
-): string {
-	const safe = pdfSafe(text);
-	if (font.widthOfTextAtSize(safe, size) <= maxWidth) return safe;
-	let out = safe;
-	while (
-		out.length > 3 &&
-		font.widthOfTextAtSize(`${out}...`, size) > maxWidth
-	) {
-		out = out.slice(0, -1);
-	}
-	return `${out}...`;
-}
+type AnnexPreset = {
+	subSize: number;
+	subLead: number;
+	hdrBaselineOffset: number;
+	hdrRuleOffset: number;
+	hdrGap: number;
+	promptSize: number;
+	promptLead: number;
+	answerSize: number;
+	answerLead: number;
+	qGap: number;
+	segGap: number;
+};
 
-function drawPill(
-	page: PDFPage,
-	rightX: number,
-	topY: number,
-	label: string,
-	font: PDFFont,
-	tone: "compliant" | "critical" | "warning",
-) {
-	const size = 8;
-	const textW = font.widthOfTextAtSize(label, size);
-	const padX = 7;
-	const w = textW + padX * 2;
-	const h = 14;
-	const x = rightX - w;
-	const y = topY - h;
+const ANNEX_PRESETS: AnnexPreset[] = [
+	{
+		subSize: 9,
+		subLead: 11.5,
+		hdrBaselineOffset: 11,
+		hdrRuleOffset: 5,
+		hdrGap: 8,
+		promptSize: 9.5,
+		promptLead: 12,
+		answerSize: 9,
+		answerLead: 11.5,
+		qGap: 7,
+		segGap: 8,
+	},
+	{
+		subSize: 8.5,
+		subLead: 10.5,
+		hdrBaselineOffset: 10,
+		hdrRuleOffset: 4,
+		hdrGap: 6,
+		promptSize: 8.5,
+		promptLead: 10.5,
+		answerSize: 8,
+		answerLead: 10,
+		qGap: 4.5,
+		segGap: 6,
+	},
+	{
+		subSize: 8,
+		subLead: 9.5,
+		hdrBaselineOffset: 9,
+		hdrRuleOffset: 3.5,
+		hdrGap: 5,
+		promptSize: 8,
+		promptLead: 9.5,
+		answerSize: 7.5,
+		answerLead: 9,
+		qGap: 3.5,
+		segGap: 4.5,
+	},
+];
 
-	const bg =
-		tone === "compliant"
-			? C.compliantBg
-			: tone === "warning"
-				? C.warningBg
-				: C.criticalBg;
-	const border =
-		tone === "compliant"
-			? C.compliantBorder
-			: tone === "warning"
-				? C.warningBorder
-				: C.criticalBorder;
-	const fg =
-		tone === "compliant"
-			? C.compliant
-			: tone === "warning"
-				? C.warning
-				: C.critical;
+type ListPreset = {
+	textSize: number;
+	lineLead: number;
+	padY: number;
+};
 
-	page.drawRectangle({
-		x,
-		y,
-		width: w,
-		height: h,
-		color: bg,
-		borderColor: border,
-		borderWidth: 0.75,
-	});
-	page.drawText(label, {
-		x: x + padX,
-		y: y + 4,
-		size,
-		font,
-		color: fg,
-	});
-}
+const LIST_PRESETS: ListPreset[] = [
+	{ textSize: 9.5, lineLead: 11.5, padY: 9 },
+	{ textSize: 8.5, lineLead: 10.5, padY: 6.5 },
+	{ textSize: 8, lineLead: 9.5, padY: 5 },
+];
 
 function drawFrame(page: PDFPage) {
 	page.drawRectangle({
@@ -203,6 +213,7 @@ export async function buildCertificate(
 	const doc = await PDFDocument.load(rawTemplate);
 	const font = await doc.embedFont(StandardFonts.Helvetica);
 	const bold = await doc.embedFont(StandardFonts.HelveticaBold);
+	const oblique = await doc.embedFont(StandardFonts.HelveticaOblique);
 	const signature = await doc.embedPng(dataUrlBytes(signatureDataUrl));
 	const whenStr = formatWhen(completedAt);
 
@@ -219,518 +230,645 @@ export async function buildCertificate(
 		totalQuestions > 0
 			? Math.round((correctQuestions / totalQuestions) * 100)
 			: 100;
+	const allPassed =
+		passedCheckpoints === totalCheckpoints &&
+		correctQuestions === totalQuestions;
 
 	// ============================================================
-	// PAGE 1 — TRAINING COMPLETION CERTIFICATE (OPTION A COVER)
+	// PAGE 1 — TRAINING COMPLETION CERTIFICATE (SWISS EDITORIAL)
 	// ============================================================
 	const page1 = doc.getPages()[0];
 
-	// Right-aligned header next to template top-left logo
-	const headerTitle = "TRAINING COMPLETION CERTIFICATE";
-	const headerTitleW = bold.widthOfTextAtSize(headerTitle, 10.5);
+	// Quiet top-right tag next to template top-left logo (zero truncation)
+	const headerTitle = "TRAINING RECORD";
+	const headerTitleW = bold.widthOfTextAtSize(headerTitle, 9.5);
 	page1.drawText(headerTitle, {
 		x: MARGIN_X + CONTENT_W - headerTitleW,
-		y: 788,
-		size: 10.5,
-		font: bold,
-		color: C.navy,
-	});
-	const headerMeta = pdfSafe(`${review.doc_id}  |  ${whenStr}`);
-	const headerMetaW = font.widthOfTextAtSize(headerMeta, 9.5);
-	page1.drawText(headerMeta, {
-		x: MARGIN_X + CONTENT_W - headerMetaW,
-		y: 773,
+		y: 786,
 		size: 9.5,
-		font,
-		color: C.secondary,
-	});
-
-	// Primary divider rule below logo
-	page1.drawLine({
-		start: { x: MARGIN_X, y: 744 },
-		end: { x: MARGIN_X + CONTENT_W, y: 744 },
-		thickness: 1.5,
+		font: bold,
 		color: C.navy,
 	});
-
-	// Metadata & Result Summary Box
-	const titleLines = wrap(review.title, bold, 12, CONTENT_W / 2 - 20);
-	const metaBoxH = Math.max(82, 54 + titleLines.length * 14);
-	const metaTop = 732;
-	const metaBottom = metaTop - metaBoxH;
-
-	page1.drawRectangle({
-		x: MARGIN_X,
-		y: metaBottom,
-		width: CONTENT_W,
-		height: metaBoxH,
-		color: C.recessed,
-		borderColor: C.border,
-		borderWidth: 1,
-	});
-
-	const leftColX = MARGIN_X + 12;
-	const rightColX = MARGIN_X + CONTENT_W / 2 + 10;
-
-	page1.drawText("TRAINING MODULE", {
-		x: leftColX,
-		y: metaTop - 15,
-		size: 7.5,
-		font: bold,
-		color: C.muted,
-	});
-	let titleY = metaTop - 29;
-	for (const line of titleLines) {
+	const docIdLines = wrap(review.doc_id, font, 9, CONTENT_W * 0.48);
+	let docIdY = 773;
+	for (const line of docIdLines) {
+		const lineW = font.widthOfTextAtSize(line, 9);
 		page1.drawText(line, {
-			x: leftColX,
-			y: titleY,
-			size: 12,
-			font: bold,
-			color: C.ink,
+			x: MARGIN_X + CONTENT_W - lineW,
+			y: docIdY,
+			size: 9,
+			font,
+			color: C.muted,
 		});
-		titleY -= 14;
+		docIdY -= 11;
 	}
 
-	page1.drawText("WORKER", {
-		x: leftColX,
-		y: metaBottom + 24,
-		size: 7.5,
-		font: bold,
-		color: C.muted,
-	});
-	page1.drawText(pdfSafe(`${review.staff_name} (StaffID ${review.staff_id})`), {
-		x: leftColX,
-		y: metaBottom + 11,
-		size: 10,
-		font: bold,
-		color: C.ink,
-	});
-
-	page1.drawText("RESULT SUMMARY", {
-		x: rightColX,
-		y: metaTop - 15,
-		size: 7.5,
-		font: bold,
-		color: C.muted,
-	});
-	page1.drawText(
-		pdfSafe(
-			`${passedCheckpoints}/${totalCheckpoints} Checkpoints  |  ${correctQuestions}/${totalQuestions} Correct`,
-		),
-		{
-			x: rightColX,
-			y: metaTop - 29,
-			size: 10,
-			font: bold,
-			color: C.ink,
-		},
-	);
-	drawPill(
-		page1,
-		MARGIN_X + CONTENT_W - 10,
-		metaTop - 12,
-		`${scorePct}%`,
-		bold,
-		passedCheckpoints === totalCheckpoints &&
-			correctQuestions === totalQuestions
-			? "compliant"
-			: "warning",
-	);
-
-	page1.drawText("WORK AREA & COMPLETED", {
-		x: rightColX,
-		y: metaBottom + 24,
-		size: 7.5,
-		font: bold,
-		color: C.muted,
-	});
-	page1.drawText(pdfSafe(`${review.work_area || "All areas"}  |  ${whenStr}`), {
-		x: rightColX,
-		y: metaBottom + 11,
-		size: 9.5,
-		font,
-		color: C.ink,
-	});
-
-	// Precompute bottom Acknowledgment + Signature heights so Summary Table fits cleanly above them
-	const ackLines = wrap(ACKNOWLEDGMENT_TEXT, font, 9, CONTENT_W - 26);
-	const ackBoxH = 22 + ackLines.length * 12;
-	const sigBoxH = 66;
-	const bottomReserve = FLOOR_Y + sigBoxH + 10 + ackBoxH + 14;
-
-	// Checkpoint Verification Summary Table
-	let cursorY = metaBottom - 18;
-	page1.drawText(`QUIZ CHECKPOINT VERIFICATION SUMMARY (${totalCheckpoints})`, {
-		x: MARGIN_X,
-		y: cursorY,
-		size: 9,
-		font: bold,
+	// Primary divider rule below logo (drops if multi-line doc_id ever needs room)
+	const topRuleY = Math.min(746, docIdY + 2);
+	page1.drawLine({
+		start: { x: MARGIN_X, y: topRuleY },
+		end: { x: MARGIN_X + CONTENT_W, y: topRuleY },
+		thickness: 1,
 		color: C.navy,
 	});
-	cursorY -= 8;
 
-	const availableTableH = cursorY - bottomReserve - 16;
-	const headerH = 20;
-	const idealRowH = 21;
-	const rowH =
-		totalCheckpoints > 0
-			? Math.min(
-					idealRowH,
-					Math.max(
-						15,
-						Math.floor((availableTableH - headerH) / totalCheckpoints),
-					),
-				)
-			: idealRowH;
-
-	// Table Header
-	const tblHeaderY = cursorY - headerH;
-	page1.drawRectangle({
+	// Hero block
+	let heroY = topRuleY - 26;
+	page1.drawText("CERTIFICATE OF COMPLETION", {
 		x: MARGIN_X,
-		y: tblHeaderY,
-		width: CONTENT_W,
-		height: headerH,
-		color: C.recessed,
-		borderColor: C.border,
-		borderWidth: 0.75,
-	});
-	page1.drawText("CHECKPOINT", {
-		x: MARGIN_X + 10,
-		y: tblHeaderY + 6,
+		y: heroY,
 		size: 8,
 		font: bold,
-		color: C.secondary,
+		color: C.muted,
 	});
-	page1.drawText("SCORE", {
-		x: MARGIN_X + 356,
-		y: tblHeaderY + 6,
-		size: 8,
-		font: bold,
-		color: C.secondary,
-	});
-	page1.drawText("RESULT", {
-		x: MARGIN_X + CONTENT_W - 48,
-		y: tblHeaderY + 6,
-		size: 8,
-		font: bold,
-		color: C.secondary,
-	});
+	heroY -= 24;
 
-	let rowTop = tblHeaderY;
-	review.segments.forEach((segment, idx) => {
-		const rBottom = rowTop - rowH;
-		page1.drawRectangle({
+	const titleLines = wrap(review.title, bold, 20, CONTENT_W);
+	for (const line of titleLines) {
+		page1.drawText(line, {
 			x: MARGIN_X,
-			y: rBottom,
-			width: CONTENT_W,
-			height: rowH,
-			color: idx % 2 === 1 ? C.canvas : C.surface,
-			borderColor: C.borderSubtle,
-			borderWidth: 0.5,
+			y: heroY,
+			size: 20,
+			font: bold,
+			color: C.navy,
 		});
-		const textSize = rowH < 18 ? 8.5 : 9.5;
-		const textY = rBottom + (rowH - textSize) / 2 + 1;
-		page1.drawText(truncateToWidth(segment.title, font, textSize, 325), {
-			x: MARGIN_X + 10,
-			y: textY,
-			size: textSize,
-			font,
-			color: C.ink,
-		});
-		const segTotal = segment.questions.length;
-		const segCorrect = segment.questions.filter(
-			(q) => q.chosen_index === q.correct_index,
-		).length;
-		page1.drawText(`${segCorrect} / ${segTotal}`, {
-			x: MARGIN_X + 360,
-			y: textY,
-			size: textSize,
+		heroY -= 24;
+	}
+
+	heroY -= 2;
+	const workerName = pdfSafe(review.staff_name);
+	const workerNameW = bold.widthOfTextAtSize(workerName, 13);
+	const workerMeta = pdfSafe(
+		`StaffID ${review.staff_id} \u00B7 ${review.work_area || "All areas"} \u00B7 ${whenStr}`,
+	);
+	const workerMetaWithDot = ` \u00B7 ${workerMeta}`;
+	const workerMetaW = font.widthOfTextAtSize(workerMetaWithDot, 10);
+
+	page1.drawText(workerName, {
+		x: MARGIN_X,
+		y: heroY,
+		size: 13,
+		font: bold,
+		color: C.ink,
+	});
+	if (workerNameW + workerMetaW <= CONTENT_W) {
+		page1.drawText(workerMetaWithDot, {
+			x: MARGIN_X + workerNameW,
+			y: heroY,
+			size: 10,
 			font,
 			color: C.secondary,
 		});
-		const isPassed = segment.result === "tick";
-		drawPill(
-			page1,
-			MARGIN_X + CONTENT_W - 8,
-			rowTop - (rowH - 14) / 2,
-			isPassed ? "Passed" : "Not Passed",
-			bold,
-			isPassed ? "compliant" : "critical",
-		);
-		rowTop = rBottom;
+		heroY -= 18;
+	} else {
+		heroY -= 15;
+		const metaLines = wrap(workerMeta, font, 10, CONTENT_W);
+		for (const line of metaLines) {
+			page1.drawText(line, {
+				x: MARGIN_X,
+				y: heroY,
+				size: 10,
+				font,
+				color: C.secondary,
+			});
+			heroY -= 13;
+		}
+		heroY -= 4;
+	}
+
+	const statusColor = allPassed ? C.compliant : C.warning;
+	const statusText = pdfSafe(
+		allPassed
+			? `PASSED \u00B7 ${scorePct}% (${passedCheckpoints}/${totalCheckpoints} Checkpoints \u00B7 ${correctQuestions}/${totalQuestions} Correct)`
+			: `COMPLETED WITH REVIEW \u00B7 ${scorePct}% (${passedCheckpoints}/${totalCheckpoints} Checkpoints \u00B7 ${correctQuestions}/${totalQuestions} Correct)`,
+	);
+	page1.drawCircle({
+		x: MARGIN_X + 3,
+		y: heroY + 3,
+		size: 3,
+		color: statusColor,
+	});
+	page1.drawText(statusText, {
+		x: MARGIN_X + 12,
+		y: heroY,
+		size: 9.5,
+		font: bold,
+		color: statusColor,
+	});
+	const heroBottomY = heroY - 22;
+
+	// Bottom sign-off anchor (measured upward from FLOOR_Y)
+	const sigLineY = FLOOR_Y + 18; // 76
+	const sigTopY = FLOOR_Y + 60; // 118
+	const ackLines = wrap(ACKNOWLEDGMENT_TEXT, font, 8.5, CONTENT_W);
+	const ackBottomY = sigTopY + 14;
+	const ackTopRuleY = ackBottomY + ackLines.length * 12 + 22;
+
+	// Signature baseline row
+	const sigLeftW = 290;
+	const sigRightW = 185;
+	const sigRightX = MARGIN_X + CONTENT_W - sigRightW;
+
+	const maxSigW = 150;
+	const maxSigH = 34;
+	const scale = Math.min(maxSigW / signature.width, maxSigH / signature.height);
+	const sigW = signature.width * scale;
+	const sigH = signature.height * scale;
+	page1.drawImage(signature, {
+		x: MARGIN_X,
+		y: sigLineY + 4,
+		width: sigW,
+		height: sigH,
+	});
+	page1.drawLine({
+		start: { x: MARGIN_X, y: sigLineY },
+		end: { x: MARGIN_X + sigLeftW, y: sigLineY },
+		thickness: 0.75,
+		color: C.rule,
+	});
+	const signerLabel = pdfSafe(`${review.staff_name} \u00B7 StaffID ${review.staff_id}`);
+	const signerLines = wrap(signerLabel, bold, 8.5, sigLeftW);
+	let sigTextY = sigLineY - 12;
+	for (const line of signerLines) {
+		page1.drawText(line, {
+			x: MARGIN_X,
+			y: sigTextY,
+			size: 8.5,
+			font: bold,
+			color: C.ink,
+		});
+		sigTextY -= 10.5;
+	}
+	const sigHint = "Worker Signature";
+	const sigHintW = font.widthOfTextAtSize(sigHint, 8);
+	const firstSignerW = bold.widthOfTextAtSize(signerLines[0], 8.5);
+	if (signerLines.length === 1 && firstSignerW + sigHintW + 10 <= sigLeftW) {
+		page1.drawText(sigHint, {
+			x: MARGIN_X + sigLeftW - sigHintW,
+			y: sigLineY - 12,
+			size: 8,
+			font,
+			color: C.muted,
+		});
+	} else {
+		page1.drawText(sigHint, {
+			x: MARGIN_X,
+			y: sigTextY,
+			size: 7.5,
+			font,
+			color: C.muted,
+		});
+	}
+
+	page1.drawText(pdfSafe(whenStr), {
+		x: sigRightX,
+		y: sigLineY + 7,
+		size: 9.5,
+		font: bold,
+		color: C.ink,
+	});
+	page1.drawLine({
+		start: { x: sigRightX, y: sigLineY },
+		end: { x: MARGIN_X + CONTENT_W, y: sigLineY },
+		thickness: 0.75,
+		color: C.rule,
+	});
+	page1.drawText("Date & Time Signed", {
+		x: sigRightX,
+		y: sigLineY - 12,
+		size: 8,
+		font,
+		color: C.muted,
 	});
 
-	// Outer table border
-	const tableTotalH = tblHeaderY + headerH - rowTop;
-	page1.drawRectangle({
-		x: MARGIN_X,
-		y: rowTop,
-		width: CONTENT_W,
-		height: tableTotalH,
-		borderColor: C.border,
-		borderWidth: 0.75,
+	// Open Acknowledgment block
+	page1.drawLine({
+		start: { x: MARGIN_X, y: ackTopRuleY },
+		end: { x: MARGIN_X + CONTENT_W, y: ackTopRuleY },
+		thickness: 0.75,
+		color: C.border,
 	});
+	page1.drawText("WORKER ACKNOWLEDGMENT", {
+		x: MARGIN_X,
+		y: ackTopRuleY - 15,
+		size: 7.5,
+		font: bold,
+		color: C.navy,
+	});
+	let ackY = ackTopRuleY - 29;
+	for (const line of ackLines) {
+		page1.drawText(line, {
+			x: MARGIN_X,
+			y: ackY,
+			size: 8.5,
+			font,
+			color: C.secondary,
+		});
+		ackY -= 12;
+	}
+
+	// Borderless Checkpoint Summary list
+	const listHeaderY = heroBottomY;
+	page1.drawText(`CHECKPOINT SUMMARY (${totalCheckpoints})`, {
+		x: MARGIN_X,
+		y: listHeaderY,
+		size: 7.5,
+		font: bold,
+		color: C.muted,
+	});
+	const scoreHdr = "SCORE";
+	const scoreHdrW = bold.widthOfTextAtSize(scoreHdr, 7.5);
+	page1.drawText(scoreHdr, {
+		x: MARGIN_X + CONTENT_W - 76 - scoreHdrW,
+		y: listHeaderY,
+		size: 7.5,
+		font: bold,
+		color: C.muted,
+	});
+	const resHdr = "RESULT";
+	const resHdrW = bold.widthOfTextAtSize(resHdr, 7.5);
+	page1.drawText(resHdr, {
+		x: MARGIN_X + CONTENT_W - resHdrW,
+		y: listHeaderY,
+		size: 7.5,
+		font: bold,
+		color: C.muted,
+	});
+	const listHeaderRuleY = listHeaderY - 6;
+	page1.drawLine({
+		start: { x: MARGIN_X, y: listHeaderRuleY },
+		end: { x: MARGIN_X + CONTENT_W, y: listHeaderRuleY },
+		thickness: 0.75,
+		color: C.border,
+	});
+
+	const availableListH = listHeaderRuleY - (ackTopRuleY + 26);
+	const titleMaxW = CONTENT_W - 132;
+	const measureRows = (preset: ListPreset) => {
+		const items = review.segments.map((segment) => {
+			const lines = wrap(segment.title, font, preset.textSize, titleMaxW);
+			const h = lines.length * preset.lineLead + preset.padY;
+			return { segment, lines, h };
+		});
+		const totalH = items.reduce((sum, item) => sum + item.h, 0);
+		return { items, totalH };
+	};
+
+	let listPreset = LIST_PRESETS[LIST_PRESETS.length - 1];
+	let measuredList = measureRows(listPreset);
+	for (const candidate of LIST_PRESETS) {
+		const check = measureRows(candidate);
+		if (check.totalH <= availableListH) {
+			listPreset = candidate;
+			measuredList = check;
+			break;
+		}
+	}
+
+	let rowTop = listHeaderRuleY;
+	if (totalCheckpoints === 0) {
+		page1.drawText("No quiz checkpoints in this module.", {
+			x: MARGIN_X,
+			y: rowTop - 16,
+			size: 9.5,
+			font: oblique,
+			color: C.muted,
+		});
+		rowTop -= 22;
+	} else {
+		const extraSlack =
+			measuredList.totalH < availableListH
+				? Math.min(
+						6,
+						Math.floor((availableListH - measuredList.totalH) / totalCheckpoints),
+					)
+				: 0;
+		for (const item of measuredList.items) {
+			const rowH = item.h + extraSlack;
+			const rBottom = rowTop - rowH;
+			const textBlockH = item.lines.length * listPreset.lineLead;
+			const topBaseline =
+				rowTop - (rowH - textBlockH) / 2 - listPreset.textSize * 0.85;
+
+			item.lines.forEach((line, idx) => {
+				page1.drawText(line, {
+					x: MARGIN_X,
+					y: topBaseline - idx * listPreset.lineLead,
+					size: listPreset.textSize,
+					font,
+					color: C.ink,
+				});
+			});
+
+			const segTotal = item.segment.questions.length;
+			const segCorrect = item.segment.questions.filter(
+				(q) => q.chosen_index === q.correct_index,
+			).length;
+			const scoreStr = `${segCorrect}/${segTotal}`;
+			const scoreSize = listPreset.textSize < 9 ? 8.5 : 9;
+			const scoreW = font.widthOfTextAtSize(scoreStr, scoreSize);
+			page1.drawText(scoreStr, {
+				x: MARGIN_X + CONTENT_W - 76 - scoreW,
+				y: topBaseline,
+				size: scoreSize,
+				font,
+				color: C.muted,
+			});
+
+			const isPassed = item.segment.result === "tick";
+			const resStr = isPassed ? "Pass" : "Not Passed";
+			const resW = bold.widthOfTextAtSize(resStr, scoreSize);
+			page1.drawText(resStr, {
+				x: MARGIN_X + CONTENT_W - resW,
+				y: topBaseline,
+				size: scoreSize,
+				font: bold,
+				color: isPassed ? C.compliant : C.critical,
+			});
+
+			page1.drawLine({
+				start: { x: MARGIN_X, y: rBottom },
+				end: { x: MARGIN_X + CONTENT_W, y: rBottom },
+				thickness: 0.5,
+				color: C.borderSubtle,
+			});
+			rowTop = rBottom;
+		}
+	}
 
 	page1.drawText(
 		"Full question-and-answer transcript attached on following page(s).",
 		{
 			x: MARGIN_X,
-			y: rowTop - 12,
-			size: 8.5,
-			font,
+			y: rowTop - 13,
+			size: 8,
+			font: oblique,
 			color: C.muted,
 		},
 	);
 
-	// Worker Acknowledgment Box (anchored cleanly above signature)
-	const sigBottom = FLOOR_Y;
-	const ackBottom = sigBottom + sigBoxH + 10;
-	page1.drawRectangle({
-		x: MARGIN_X,
-		y: ackBottom,
-		width: CONTENT_W,
-		height: ackBoxH,
-		color: C.canvas,
-		borderColor: C.border,
-		borderWidth: 0.75,
-	});
-	page1.drawRectangle({
-		x: MARGIN_X,
-		y: ackBottom,
-		width: 3,
-		height: ackBoxH,
-		color: C.navy,
-	});
-	page1.drawText("WORKER ACKNOWLEDGMENT", {
-		x: MARGIN_X + 12,
-		y: ackBottom + ackBoxH - 13,
-		size: 8,
-		font: bold,
-		color: C.navy,
-	});
-	let ackY = ackBottom + ackBoxH - 26;
-	for (const line of ackLines) {
-		page1.drawText(line, {
-			x: MARGIN_X + 12,
-			y: ackY,
-			size: 9,
-			font,
-			color: C.ink,
-		});
-		ackY -= 12;
-	}
-
-	// Worker Signature Box
-	page1.drawRectangle({
-		x: MARGIN_X,
-		y: sigBottom,
-		width: CONTENT_W,
-		height: sigBoxH,
-		color: C.surface,
-		borderColor: C.border,
-		borderWidth: 0.75,
-	});
-	page1.drawText("WORKER SIGNATURE", {
-		x: MARGIN_X + 12,
-		y: sigBottom + sigBoxH - 13,
-		size: 8,
-		font: bold,
-		color: C.muted,
-	});
-
-	const maxSigW = 165;
-	const maxSigH = 42;
-	const scale = Math.min(maxSigW / signature.width, maxSigH / signature.height);
-	const sigW = signature.width * scale;
-	const sigH = signature.height * scale;
-	page1.drawImage(signature, {
-		x: MARGIN_X + 12,
-		y: sigBottom + 7,
-		width: sigW,
-		height: sigH,
-	});
-
-	const signedLabel = pdfSafe(`Signed: ${review.staff_name}`);
-	const signedW = bold.widthOfTextAtSize(signedLabel, 9.5);
-	page1.drawText(signedLabel, {
-		x: MARGIN_X + CONTENT_W - 12 - signedW,
-		y: sigBottom + 32,
-		size: 9.5,
-		font: bold,
-		color: C.ink,
-	});
-	const signedSub = pdfSafe(`StaffID ${review.staff_id}  |  ${whenStr}`);
-	const signedSubW = font.widthOfTextAtSize(signedSub, 8.5);
-	page1.drawText(signedSub, {
-		x: MARGIN_X + CONTENT_W - 12 - signedSubW,
-		y: sigBottom + 18,
-		size: 8.5,
-		font,
-		color: C.secondary,
-	});
-
 	// ============================================================
-	// PAGE 2+ — ASSESSMENT Q&A EVIDENCE ANNEX
+	// PAGE 2+ — ASSESSMENT Q&A EVIDENCE ANNEX (FULL IDENTITY + 2-PAGE FIT)
 	// ============================================================
-	function startAnnexPage(): { page: PDFPage; y: number } {
-		const p = doc.addPage([PAGE_W, PAGE_H]);
-		drawFrame(p);
-		const titleTxt = truncateToWidth(
-			`ASSESSMENT Q&A EVIDENCE ANNEX  |  ${review.title}`,
-			bold,
-			9.5,
-			345,
-		);
-		p.drawText(titleTxt, {
-			x: MARGIN_X,
-			y: 784,
-			size: 9.5,
-			font: bold,
-			color: C.navy,
-		});
-		const rightTxt = pdfSafe(
-			`${review.staff_name} (${review.staff_id})  |  ${review.doc_id}`,
-		);
-		const rightW = font.widthOfTextAtSize(rightTxt, 8.5);
-		p.drawText(rightTxt, {
-			x: MARGIN_X + CONTENT_W - rightW,
-			y: 784,
-			size: 8.5,
-			font,
-			color: C.secondary,
-		});
-		p.drawLine({
-			start: { x: MARGIN_X, y: 774 },
-			end: { x: MARGIN_X + CONTENT_W, y: 774 },
-			thickness: 1,
-			color: C.navy,
-		});
-		return { page: p, y: 758 };
-	}
+	function renderAnnexHeader(
+		p: PDFPage | null,
+	): number {
+		let y = 788;
+		const eyebrow = "ASSESSMENT Q&A ANNEX";
+		const rightMeta = pdfSafe(`${review.doc_id} \u00B7 ${whenStr}`);
+		const rightMetaLines = wrap(rightMeta, font, 8.5, CONTENT_W * 0.55);
 
-	let annex = startAnnexPage();
-	let qCounter = 0;
-
-	for (const segment of review.segments) {
-		const isPassed = segment.result === "tick";
-		const segHeaderH = 22;
-
-		// Measure first question so segment header never strands alone at bottom
-		const firstQ = segment.questions[0];
-		const firstQH = firstQ
-			? measureQuestion(qCounter + 1, firstQ, font, bold)
-			: 0;
-		if (annex.y - (segHeaderH + firstQH + 8) < FLOOR_Y) {
-			annex = startAnnexPage();
-		}
-
-		// Segment header bar
-		const hdrBottom = annex.y - segHeaderH;
-		annex.page.drawRectangle({
-			x: MARGIN_X,
-			y: hdrBottom,
-			width: CONTENT_W,
-			height: segHeaderH,
-			color: isPassed ? C.recessed : C.criticalBg,
-			borderColor: isPassed ? C.border : C.criticalBorder,
-			borderWidth: 0.75,
-		});
-		annex.page.drawText(
-			truncateToWidth(segment.title, bold, 9.5, CONTENT_W - 85),
-			{
-				x: MARGIN_X + 10,
-				y: hdrBottom + 7,
-				size: 9.5,
+		if (p) {
+			p.drawText(eyebrow, {
+				x: MARGIN_X,
+				y,
+				size: 8,
 				font: bold,
-				color: C.navy,
-			},
-		);
-		drawPill(
-			annex.page,
-			MARGIN_X + CONTENT_W - 8,
-			annex.y - 4,
-			isPassed ? "Passed" : "Not Passed",
-			bold,
-			isPassed ? "compliant" : "critical",
-		);
-		annex.y = hdrBottom - 8;
-
-		for (const question of segment.questions) {
-			qCounter += 1;
-			const blockH = measureQuestion(qCounter, question, font, bold);
-			if (annex.y - blockH < FLOOR_Y) {
-				annex = startAnnexPage();
-				const contTxt = pdfSafe(`${segment.title} (continued)`);
-				annex.page.drawText(contTxt, {
-					x: MARGIN_X,
-					y: annex.y - 10,
+				color: C.muted,
+			});
+		}
+		let metaY = y;
+		for (const line of rightMetaLines) {
+			if (p) {
+				const w = font.widthOfTextAtSize(line, 8.5);
+				p.drawText(line, {
+					x: MARGIN_X + CONTENT_W - w,
+					y: metaY,
 					size: 8.5,
-					font: bold,
+					font,
 					color: C.muted,
 				});
-				annex.y -= 20;
 			}
-
-			const promptLines = wrap(
-				`${qCounter}. ${question.prompt}`,
-				bold,
-				9.5,
-				CONTENT_W - 16,
-			);
-			const chosen = question.choices[question.chosen_index] ?? "(no answer)";
-			const correct = question.choices[question.correct_index] ?? "";
-			const right = question.chosen_index === question.correct_index;
-			const answerLines = wrap(
-				`Answer: ${chosen}${right ? "" : " (not the keyed answer)"}`,
-				font,
-				9,
-				CONTENT_W - 16,
-			);
-			const keyedLines = right
-				? []
-				: wrap(`Keyed answer: ${correct}`, bold, 9, CONTENT_W - 16);
-
-			for (const line of promptLines) {
-				annex.page.drawText(line, {
-					x: MARGIN_X + 8,
-					y: annex.y - 9,
-					size: 9.5,
-					font: bold,
-					color: C.ink,
-				});
-				annex.y -= 12;
-			}
-			for (const line of answerLines) {
-				annex.page.drawText(line, {
-					x: MARGIN_X + 12,
-					y: annex.y - 9,
-					size: 9,
-					font,
-					color: right ? C.secondary : C.critical,
-				});
-				annex.y -= 11.5;
-			}
-			for (const line of keyedLines) {
-				annex.page.drawText(line, {
-					x: MARGIN_X + 12,
-					y: annex.y - 9,
-					size: 9,
-					font: bold,
-					color: C.compliant,
-				});
-				annex.y -= 11.5;
-			}
-			annex.y -= 7;
+			metaY -= 11;
 		}
-		annex.y -= 6;
+		y = Math.min(y - 16, metaY - 5);
+
+		const annexTitleLines = wrap(review.title, bold, 11, CONTENT_W);
+		for (const line of annexTitleLines) {
+			if (p) {
+				p.drawText(line, {
+					x: MARGIN_X,
+					y,
+					size: 11,
+					font: bold,
+					color: C.navy,
+				});
+			}
+			y -= 13.5;
+		}
+
+		const workerLineText = pdfSafe(
+			`${review.staff_name} \u00B7 StaffID ${review.staff_id} \u00B7 ${review.work_area || "All areas"}`,
+		);
+		const annexWorkerLines = wrap(workerLineText, font, 8.5, CONTENT_W);
+		for (const line of annexWorkerLines) {
+			if (p) {
+				p.drawText(line, {
+					x: MARGIN_X,
+					y,
+					size: 8.5,
+					font,
+					color: C.secondary,
+				});
+			}
+			y -= 11;
+		}
+
+		const ruleY = y + 4;
+		if (p) {
+			p.drawLine({
+				start: { x: MARGIN_X, y: ruleY },
+				end: { x: MARGIN_X + CONTENT_W, y: ruleY },
+				thickness: 1,
+				color: C.navy,
+			});
+		}
+		return ruleY - 12;
 	}
 
+	function runAnnex(preset: AnnexPreset, dryRun: boolean): number {
+		let pageCount = 1;
+		const startPage = (): { page: PDFPage | null; y: number } => {
+			if (dryRun) {
+				return { page: null, y: renderAnnexHeader(null) };
+			}
+			const p = doc.addPage([PAGE_W, PAGE_H]);
+			drawFrame(p);
+			return { page: p, y: renderAnnexHeader(p) };
+		};
+
+		let annex = startPage();
+		let qCounter = 0;
+
+		for (const segment of review.segments) {
+			const isPassed = segment.result === "tick";
+			const subLines = wrap(
+				segment.title.toUpperCase(),
+				bold,
+				preset.subSize,
+				CONTENT_W - 76,
+			);
+			const segHeaderH =
+				preset.hdrBaselineOffset +
+				(subLines.length - 1) * preset.subLead +
+				preset.hdrRuleOffset +
+				preset.hdrGap;
+
+			const firstQ = segment.questions[0];
+			const firstQH = firstQ
+				? measureQuestion(qCounter + 1, firstQ, font, bold, preset)
+				: 0;
+			if (annex.y - (segHeaderH + firstQH + 2) < FLOOR_Y) {
+				annex = startPage();
+				pageCount += 1;
+			}
+
+			const firstHdrBaselineY = annex.y - preset.hdrBaselineOffset;
+			subLines.forEach((line, idx) => {
+				if (annex.page) {
+					annex.page.drawText(line, {
+						x: MARGIN_X,
+						y: firstHdrBaselineY - idx * preset.subLead,
+						size: preset.subSize,
+						font: bold,
+						color: C.navy,
+					});
+				}
+			});
+			if (annex.page) {
+				const statusLabel = isPassed ? "Pass" : "Not Passed";
+				const statusW = bold.widthOfTextAtSize(statusLabel, preset.subSize - 0.5);
+				annex.page.drawText(statusLabel, {
+					x: MARGIN_X + CONTENT_W - statusW,
+					y: firstHdrBaselineY,
+					size: preset.subSize - 0.5,
+					font: bold,
+					color: isPassed ? C.compliant : C.critical,
+				});
+			}
+			const hdrRuleY =
+				firstHdrBaselineY -
+				(subLines.length - 1) * preset.subLead -
+				preset.hdrRuleOffset;
+			if (annex.page) {
+				annex.page.drawLine({
+					start: { x: MARGIN_X, y: hdrRuleY },
+					end: { x: MARGIN_X + CONTENT_W, y: hdrRuleY },
+					thickness: 0.75,
+					color: C.navy,
+				});
+			}
+			annex.y = hdrRuleY - preset.hdrGap;
+
+			for (const question of segment.questions) {
+				qCounter += 1;
+				const blockH = measureQuestion(qCounter, question, font, bold, preset);
+				if (annex.y - blockH < FLOOR_Y) {
+					annex = startPage();
+					pageCount += 1;
+					const contLines = wrap(
+						`${segment.title} (continued)`,
+						bold,
+						preset.subSize - 0.5,
+						CONTENT_W,
+					);
+					for (const line of contLines) {
+						if (annex.page) {
+							annex.page.drawText(line, {
+								x: MARGIN_X,
+								y: annex.y - 10,
+								size: preset.subSize - 0.5,
+								font: bold,
+								color: C.muted,
+							});
+						}
+						annex.y -= preset.subLead;
+					}
+					annex.y -= 6;
+				}
+
+				const promptLines = wrap(
+					`${qCounter}. ${question.prompt}`,
+					bold,
+					preset.promptSize,
+					CONTENT_W - 16,
+				);
+				const chosen = question.choices[question.chosen_index] ?? "(no answer)";
+				const correct = question.choices[question.correct_index] ?? "";
+				const right = question.chosen_index === question.correct_index;
+				const answerLines = wrap(
+					`Answer: ${chosen}${right ? "" : " (not the keyed answer)"}`,
+					font,
+					preset.answerSize,
+					CONTENT_W - 16,
+				);
+				const keyedLines = right
+					? []
+					: wrap(
+							`Keyed answer: ${correct}`,
+							bold,
+							preset.answerSize,
+							CONTENT_W - 16,
+						);
+
+				for (const line of promptLines) {
+					if (annex.page) {
+						annex.page.drawText(line, {
+							x: MARGIN_X + 8,
+							y: annex.y - preset.promptSize,
+							size: preset.promptSize,
+							font: bold,
+							color: C.ink,
+						});
+					}
+					annex.y -= preset.promptLead;
+				}
+				for (const line of answerLines) {
+					if (annex.page) {
+						annex.page.drawText(line, {
+							x: MARGIN_X + 16,
+							y: annex.y - preset.answerSize,
+							size: preset.answerSize,
+							font,
+							color: right ? C.secondary : C.critical,
+						});
+					}
+					annex.y -= preset.answerLead;
+				}
+				for (const line of keyedLines) {
+					if (annex.page) {
+						annex.page.drawText(line, {
+							x: MARGIN_X + 16,
+							y: annex.y - preset.answerSize,
+							size: preset.answerSize,
+							font: bold,
+							color: C.compliant,
+						});
+					}
+					annex.y -= preset.answerLead;
+				}
+				annex.y -= preset.qGap;
+			}
+			annex.y -= preset.segGap;
+		}
+		return pageCount;
+	}
+
+	let chosenPreset = ANNEX_PRESETS[ANNEX_PRESETS.length - 1];
+	for (const candidate of ANNEX_PRESETS) {
+		if (runAnnex(candidate, true) === 1) {
+			chosenPreset = candidate;
+			break;
+		}
+	}
+	runAnnex(chosenPreset, false);
+
 	// ============================================================
-	// FOOTERS ACROSS ALL PAGES
+	// FOOTERS ACROSS ALL PAGES (ZERO TRUNCATION)
 	// ============================================================
 	const pages = doc.getPages();
-	const footerLeft = pdfSafe(
-		`TRIPLE M LEARNING  |  ${review.doc_id}  |  ${review.staff_name} (${review.staff_id})`,
+	const footerLeftText = pdfSafe(
+		`Triple M Learning \u00B7 ${review.doc_id} \u00B7 ${review.staff_name} (${review.staff_id})`,
 	);
 	pages.forEach((p, idx) => {
 		p.drawLine({
@@ -739,19 +877,41 @@ export async function buildCertificate(
 			thickness: 0.5,
 			color: C.borderSubtle,
 		});
-		p.drawText(footerLeft, {
-			x: MARGIN_X,
-			y: 40,
-			size: 8,
-			font,
-			color: C.muted,
-		});
 		const pageNumStr = `Page ${idx + 1} of ${pages.length}`;
-		const pageNumW = font.widthOfTextAtSize(pageNumStr, 8);
+		const pageNumW8 = font.widthOfTextAtSize(pageNumStr, 8);
+		const leftW8 = font.widthOfTextAtSize(footerLeftText, 8);
+
+		let fSize = 8;
+		if (leftW8 + pageNumW8 + 14 > CONTENT_W) {
+			fSize = 7;
+		}
+		const pageNumW = font.widthOfTextAtSize(pageNumStr, fSize);
+		const maxLeftW = CONTENT_W - pageNumW - 12;
+		const footerLines = wrap(footerLeftText, font, fSize, maxLeftW);
+
+		if (footerLines.length === 1) {
+			p.drawText(footerLines[0], {
+				x: MARGIN_X,
+				y: 40,
+				size: fSize,
+				font,
+				color: C.muted,
+			});
+		} else {
+			footerLines.slice(0, 2).forEach((line, lineIdx) => {
+				p.drawText(line, {
+					x: MARGIN_X,
+					y: 43 - lineIdx * 8.5,
+					size: fSize,
+					font,
+					color: C.muted,
+				});
+			});
+		}
 		p.drawText(pageNumStr, {
 			x: MARGIN_X + CONTENT_W - pageNumW,
 			y: 40,
-			size: 8,
+			size: fSize,
 			font,
 			color: C.muted,
 		});
@@ -765,11 +925,12 @@ function measureQuestion(
 	question: Review["segments"][number]["questions"][number],
 	font: PDFFont,
 	bold: PDFFont,
+	preset: AnnexPreset,
 ): number {
 	const promptLines = wrap(
 		`${qNum}. ${question.prompt}`,
 		bold,
-		9.5,
+		preset.promptSize,
 		CONTENT_W - 16,
 	);
 	const chosen = question.choices[question.chosen_index] ?? "(no answer)";
@@ -778,17 +939,22 @@ function measureQuestion(
 	const answerLines = wrap(
 		`Answer: ${chosen}${right ? "" : " (not the keyed answer)"}`,
 		font,
-		9,
+		preset.answerSize,
 		CONTENT_W - 16,
 	);
 	const keyedLines = right
 		? []
-		: wrap(`Keyed answer: ${correct}`, bold, 9, CONTENT_W - 16);
+		: wrap(
+				`Keyed answer: ${correct}`,
+				bold,
+				preset.answerSize,
+				CONTENT_W - 16,
+			);
 	return (
-		promptLines.length * 12 +
-		answerLines.length * 11.5 +
-		keyedLines.length * 11.5 +
-		8
+		promptLines.length * preset.promptLead +
+		answerLines.length * preset.answerLead +
+		keyedLines.length * preset.answerLead +
+		preset.qGap
 	);
 }
 
