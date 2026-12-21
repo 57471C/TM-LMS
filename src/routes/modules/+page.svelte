@@ -169,7 +169,7 @@
 			<div class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
 				{#each [1, 2, 3] as _}
 					<div class="card-surface flex flex-col overflow-hidden">
-						<div class="skeleton h-[164px] w-full rounded-none"></div>
+						<div class="skeleton h-[186px] w-full rounded-none"></div>
 						<div class="flex flex-col gap-3.5 p-4">
 							<div class="flex items-center justify-between gap-2">
 								<div class="skeleton h-5 w-24 rounded-full"></div>
