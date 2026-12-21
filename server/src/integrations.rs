@@ -24,9 +24,25 @@ impl std::fmt::Display for IntegrationError {
 pub const DEFAULT_STAFF_API_BASE: &str = "https://apps.tmhpl.com.au/triplem.web/VisionAppApi";
 pub const DEFAULT_STAFF_ENDPOINT: &str = "ListEmployeeDetail";
 pub const DEFAULT_DOC_ENDPOINT: &str = "GetSWPDocName";
+pub const DEFAULT_SWP_STATUS_ENDPOINT: &str = "ListEmployeeSWPStatus";
+pub const DEFAULT_SWP_SAVE_ENDPOINT: &str = "SaveSWPCompletion";
 pub const DEFAULT_FILEHOLD_ENDPOINT: &str = "AddFileHoldDocument";
 pub const DEFAULT_FILEHOLD_FOLDER: &str = "Human Resources/Scanned Personnel Records/{StaffID}";
 pub const DEFAULT_FILEHOLD_SCHEMA: &str = "HR-WHS";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SwpDocInfo {
+    pub name: String,
+    pub lifetime_months: Option<i32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SwpModuleStatus {
+    pub doc_id: i64,
+    pub last_completed: Option<String>,
+    pub next_due: Option<String>,
+    pub status: String,
+}
 
 #[derive(Clone)]
 pub struct StaffApi {
@@ -47,31 +63,22 @@ pub struct FileHoldDocument {
 
 #[derive(Clone)]
 pub struct Integrations {
-    client: reqwest::Client,
     staff_client: reqwest::Client,
     filehold_client: reqwest::Client,
-    swp_base: Option<String>,
-    swp_key: Option<String>,
 }
 
 impl Integrations {
     pub fn from_env() -> Self {
         Self {
-            client: http_client(true, 20),
             staff_client: http_client(false, 20),
             filehold_client: http_client(false, 60),
-            swp_base: nonempty("SWP_BASE_URL"),
-            swp_key: nonempty("SWP_API_KEY"),
         }
     }
 
     pub fn disabled() -> Self {
         Self {
-            client: http_client(true, 20),
             staff_client: http_client(false, 20),
             filehold_client: http_client(false, 60),
-            swp_base: None,
-            swp_key: None,
         }
     }
 
@@ -123,7 +130,7 @@ impl Integrations {
         &self,
         api: &StaffApi,
         doc_id: &str,
-    ) -> Result<Option<String>, IntegrationError> {
+    ) -> Result<Option<SwpDocInfo>, IntegrationError> {
         let url = staff_url(&api.base, DEFAULT_DOC_ENDPOINT)?;
         if url.contains(&api.key) {
             return Err(IntegrationError::Rejected(
@@ -157,44 +164,89 @@ impl Integrations {
             .json()
             .await
             .map_err(|_| IntegrationError::Unavailable("SWP lookup was not JSON".into()))?;
-        doc_name_from(&body, &api.key)
+        doc_info_from(&body, &api.key)
     }
 
-    pub async fn update_completion(
+    /// POST `{base}/ListEmployeeSWPStatus` with JSON `{employeeNumber, docIds}` and header `X-API-Key`.
+    pub async fn list_employee_swp_status(
         &self,
-        employee_id: &str,
-        doc_id: &str,
-        last_completed: &str,
-        status: &str,
-    ) -> Result<(), IntegrationError> {
-        let Some(base) = &self.swp_base else {
-            return Err(IntegrationError::NotConfigured);
-        };
-        let url = format!("{}/completions", trim_slash(base));
-        let mut request = self.client.post(url).json(&json!({
-            "employee_id": employee_id,
-            "doc_id": doc_id,
-            "last_completed": last_completed,
-            "status": status,
-        }));
-        if let Some(key) = &self.swp_key {
-            request = request.bearer_auth(key);
+        api: &StaffApi,
+        employee_number: &str,
+        doc_ids: &[i64],
+    ) -> Result<Vec<SwpModuleStatus>, IntegrationError> {
+        if doc_ids.is_empty() {
+            return Ok(Vec::new());
         }
-        let response = request
+        let url = staff_url(&api.base, DEFAULT_SWP_STATUS_ENDPOINT)?;
+        if url.contains(&api.key) {
+            return Err(IntegrationError::Rejected(
+                "Vision API settings are invalid".into(),
+            ));
+        }
+        let response = self
+            .staff_client
+            .post(&url)
+            .header("accept", "application/json")
+            .header("x-api-key", &api.key)
+            .json(&json!({
+                "employeeNumber": employee_number,
+                "docIds": doc_ids,
+            }))
             .send()
             .await
-            .map_err(|err| IntegrationError::Unavailable(format!("SWP update failed: {err}")))?;
-        if response.status().is_success() {
-            return Ok(());
+            .map_err(|_| IntegrationError::Unavailable("SWP status lookup failed".into()))?;
+        let status = response.status();
+        if status.is_redirection() || status.is_server_error() {
+            return Err(IntegrationError::Unavailable(format!(
+                "SWP status lookup returned {status}"
+            )));
         }
-        let code = response.status();
+        if !status.is_success() {
+            return Err(IntegrationError::Rejected(format!(
+                "SWP status lookup returned {status}"
+            )));
+        }
+        let body: Value = response
+            .json()
+            .await
+            .map_err(|_| IntegrationError::Unavailable("SWP status lookup was not JSON".into()))?;
+        employee_swp_statuses_from(&body, &api.key)
+    }
+
+    /// POST `{base}/SaveSWPCompletion` as form-urlencoded with header `X-API-Key`.
+    pub async fn save_swp_completion(
+        &self,
+        api: &StaffApi,
+        employee_number: &str,
+        doc_id: i64,
+        completed_date: &str,
+        status_code: i32,
+    ) -> Result<(), IntegrationError> {
+        let url = staff_url(&api.base, DEFAULT_SWP_SAVE_ENDPOINT)?;
+        if url.contains(&api.key) {
+            return Err(IntegrationError::Rejected(
+                "Vision API settings are invalid".into(),
+            ));
+        }
+        let doc_id_text = doc_id.to_string();
+        let status_text = status_code.to_string();
+        let response = self
+            .staff_client
+            .post(&url)
+            .header("accept", "application/json")
+            .header("x-api-key", &api.key)
+            .form(&[
+                ("employeeNumber", employee_number),
+                ("docId", doc_id_text.as_str()),
+                ("completedDate", completed_date),
+                ("status", status_text.as_str()),
+            ])
+            .send()
+            .await
+            .map_err(|_| IntegrationError::Unavailable("SWP completion update failed".into()))?;
+        let status = response.status();
         let text = response.text().await.unwrap_or_default();
-        let message = format!("SWP update returned {code}: {}", trim_msg(&text));
-        if code.is_server_error() {
-            Err(IntegrationError::Unavailable(message))
-        } else {
-            Err(IntegrationError::Rejected(message))
-        }
+        save_swp_response_result(status.as_u16(), &text, &api.key)
     }
 
     /// POST `{base}/AddFileHoldDocument` as `multipart/form-data` with header `X-Api-Key`.
@@ -441,22 +493,6 @@ fn strip_pdf_extension(filename: &str) -> &str {
     }
 }
 
-fn nonempty(name: &str) -> Option<String> {
-    std::env::var(name)
-        .ok()
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
-}
-
-fn trim_slash(value: &str) -> &str {
-    value.trim_end_matches('/')
-}
-
-fn trim_msg(text: &str) -> String {
-    let compact = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    compact.chars().take(300).collect()
-}
-
 fn clean_public_message(text: &str, token: &str) -> Option<String> {
     let mut out = String::new();
     for ch in text.chars() {
@@ -538,7 +574,20 @@ fn filehold_response_result(
     }
 }
 
-fn doc_name_from(body: &Value, token: &str) -> Result<Option<String>, IntegrationError> {
+fn parse_positive_months(value: Option<&Value>) -> Option<i32> {
+    let raw = match value? {
+        Value::Number(n) => n.as_i64(),
+        Value::String(s) => s.trim().parse::<i64>().ok(),
+        _ => None,
+    }?;
+    if raw > 0 {
+        i32::try_from(raw).ok()
+    } else {
+        None
+    }
+}
+
+fn doc_info_from(body: &Value, token: &str) -> Result<Option<SwpDocInfo>, IntegrationError> {
     let Some(status) = body.get("status").and_then(Value::as_str) else {
         return Ok(None);
     };
@@ -556,7 +605,20 @@ fn doc_name_from(body: &Value, token: &str) -> Result<Option<String>, Integratio
         {
             return Ok(None);
         }
-        return Ok(Some(trimmed.to_string()));
+        let lifetime_months = data
+            .as_object()
+            .and_then(|obj| {
+                obj.get("Lifetime").or_else(|| {
+                    obj.iter()
+                        .find(|(k, _)| k.eq_ignore_ascii_case("Lifetime"))
+                        .map(|(_, v)| v)
+                })
+            })
+            .and_then(|v| parse_positive_months(Some(v)));
+        return Ok(Some(SwpDocInfo {
+            name: trimmed.to_string(),
+            lifetime_months,
+        }));
     }
     let lower = status.to_ascii_lowercase();
     if lower.contains("key") || lower.contains("unauth") {
@@ -565,6 +627,94 @@ fn doc_name_from(body: &Value, token: &str) -> Result<Option<String>, Integratio
         return Err(IntegrationError::Rejected(message));
     }
     Ok(None)
+}
+
+fn employee_swp_statuses_from(
+    body: &Value,
+    token: &str,
+) -> Result<Vec<SwpModuleStatus>, IntegrationError> {
+    let Some(status) = body.get("status").and_then(Value::as_str) else {
+        return Err(IntegrationError::Unavailable(
+            "SWP status response was missing status".into(),
+        ));
+    };
+    if !status.eq_ignore_ascii_case("ok") {
+        let message = json_error_message(body, token)
+            .or_else(|| clean_public_message(status, token))
+            .unwrap_or_else(|| "SWP status lookup was rejected".into());
+        return Err(IntegrationError::Rejected(message));
+    }
+    let Some(rows) = body.get("data").and_then(Value::as_array) else {
+        return Ok(Vec::new());
+    };
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        let Some(obj) = row.as_object() else {
+            continue;
+        };
+        let doc_id = obj
+            .get("DocID")
+            .or_else(|| {
+                obj.iter()
+                    .find(|(k, _)| k.eq_ignore_ascii_case("DocID"))
+                    .map(|(_, v)| v)
+            })
+            .and_then(|v| match v {
+                Value::Number(n) => n.as_i64(),
+                Value::String(s) => s.trim().parse::<i64>().ok(),
+                _ => None,
+            });
+        let Some(doc_id) = doc_id else {
+            continue;
+        };
+        let status_label = text_field(row, &["Status"]).unwrap_or_default();
+        let last_completed = text_field(row, &["LastCompleted"]).map(|s| s.trim().to_string());
+        let next_due = text_field(row, &["NextDue"]).map(|s| s.trim().to_string());
+        out.push(SwpModuleStatus {
+            doc_id,
+            last_completed: last_completed.filter(|s| !s.is_empty()),
+            next_due: next_due.filter(|s| !s.is_empty()),
+            status: status_label.trim().to_string(),
+        });
+    }
+    Ok(out)
+}
+
+fn save_swp_response_result(
+    status: u16,
+    body: &str,
+    token: &str,
+) -> Result<(), IntegrationError> {
+    let parsed: Option<Value> = if body.len() <= 100_000 {
+        serde_json::from_str(body).ok()
+    } else {
+        None
+    };
+    if matches!(status, 200 | 201 | 204) {
+        if let Some(ref value) = parsed {
+            if let Some(status_text) = value.get("status").and_then(Value::as_str) {
+                if status_text.eq_ignore_ascii_case("ok") {
+                    return Ok(());
+                }
+                let message = json_error_message(value, token)
+                    .or_else(|| clean_public_message(status_text, token))
+                    .unwrap_or_else(|| "SWP update was refused".to_string());
+                return Err(IntegrationError::Rejected(message));
+            }
+        }
+        let message = clean_public_message(body, token)
+            .unwrap_or_else(|| "SWP update returned unexpected response".to_string());
+        return Err(IntegrationError::Unavailable(message));
+    }
+    let message = parsed
+        .as_ref()
+        .and_then(|v| json_error_message(v, token))
+        .unwrap_or_else(|| format!("SWP update failed (HTTP {status})"));
+    if (300..400).contains(&status) || status >= 500 {
+        Err(IntegrationError::Unavailable(message))
+    } else {
+        Err(IntegrationError::Rejected(message))
+    }
 }
 
 fn employee_from_list(body: &Value, staff_id: &str) -> Option<Employee> {
@@ -672,27 +822,116 @@ mod tests {
     }
 
     #[test]
-    fn doc_name_from_parses_swp_name_and_auth_failures() {
-        let ok = json!({
+    fn doc_info_from_parses_swp_name_lifetime_and_auth_failures() {
+        let with_lifetime = json!({
             "status": "ok",
-            "data": { "SWPName": "VT - LMS Test ID" }
+            "data": { "SWPName": "SWP-ALU - Monorail", "Lifetime": 12 }
         });
         assert_eq!(
-            doc_name_from(&ok, "secret").unwrap(),
-            Some("VT - LMS Test ID".to_string())
+            doc_info_from(&with_lifetime, "secret").unwrap(),
+            Some(SwpDocInfo {
+                name: "SWP-ALU - Monorail".to_string(),
+                lifetime_months: Some(12),
+            })
+        );
+        let zero_lifetime = json!({
+            "status": "ok",
+            "data": { "SWPName": "Test Video Module #1", "Lifetime": 0 }
+        });
+        assert_eq!(
+            doc_info_from(&zero_lifetime, "secret").unwrap(),
+            Some(SwpDocInfo {
+                name: "Test Video Module #1".to_string(),
+                lifetime_months: None,
+            })
+        );
+        let missing_lifetime = json!({
+            "status": "ok",
+            "data": { "SWPName": "VT - LMS Test ID", "Lifetime": null }
+        });
+        assert_eq!(
+            doc_info_from(&missing_lifetime, "secret").unwrap(),
+            Some(SwpDocInfo {
+                name: "VT - LMS Test ID".to_string(),
+                lifetime_months: None,
+            })
         );
         assert_eq!(
-            doc_name_from(&json!({"status": "ok", "data": {}}), "secret").unwrap(),
+            doc_info_from(&json!({"status": "ok", "data": {}}), "secret").unwrap(),
             None
         );
         assert_eq!(
-            doc_name_from(&json!({"status": "not found"}), "secret").unwrap(),
+            doc_info_from(&json!({"status": "not found"}), "secret").unwrap(),
             None
         );
-        let err = doc_name_from(&json!({"status": "Missing API Key secret"}), "secret")
+        let err = doc_info_from(&json!({"status": "Missing API Key secret"}), "secret")
             .err()
             .expect("expected auth rejection");
         assert!(!err.to_string().contains("secret"));
+    }
+
+    #[test]
+    fn employee_swp_statuses_from_parses_rows_and_rejects_errors() {
+        let body = json!({
+            "status": "ok",
+            "data": [
+                {
+                    "DocID": 31,
+                    "SWPName": "Cutting Knives",
+                    "LastCompleted": "2024-07-22",
+                    "NextDue": "2027-07-22",
+                    "Status": "Current"
+                },
+                {
+                    "DocID": "565",
+                    "LastCompleted": "",
+                    "NextDue": null,
+                    "Status": "Over Due"
+                }
+            ]
+        });
+        let rows = employee_swp_statuses_from(&body, "tok").unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(
+            rows[0],
+            SwpModuleStatus {
+                doc_id: 31,
+                last_completed: Some("2024-07-22".into()),
+                next_due: Some("2027-07-22".into()),
+                status: "Current".into(),
+            }
+        );
+        assert_eq!(
+            rows[1],
+            SwpModuleStatus {
+                doc_id: 565,
+                last_completed: None,
+                next_due: None,
+                status: "Over Due".into(),
+            }
+        );
+        let err = employee_swp_statuses_from(&json!({"status": "Invalid key tok"}), "tok")
+            .err()
+            .expect("expected rejection");
+        assert!(!err.to_string().contains("tok"));
+    }
+
+    #[test]
+    fn save_swp_response_result_handles_ok_and_unlinked_rejection() {
+        assert!(save_swp_response_result(200, r#"{"status":"ok"}"#, "tok").is_ok());
+        let err = save_swp_response_result(
+            200,
+            r#"{"status":"Employee 2662 is not assigned to DocID 565."}"#,
+            "tok",
+        )
+        .err()
+        .expect("should reject unlinked employee");
+        assert_eq!(err.to_string(), "Employee 2662 is not assigned to DocID 565.");
+        let err500 = save_swp_response_result(502, r#"{"status":"boom tok"}"#, "tok")
+            .err()
+            .expect("5xx should be unavailable");
+        assert!(matches!(err500, IntegrationError::Unavailable(_)));
+        assert!(!err500.to_string().contains("tok"));
     }
 
     #[test]

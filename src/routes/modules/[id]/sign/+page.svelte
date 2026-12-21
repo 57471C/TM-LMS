@@ -148,7 +148,7 @@
 <header class="sticky top-0 z-20 border-b border-border-subtle bg-surface">
 	<div class="mx-auto flex min-h-[56px] max-w-4xl flex-wrap items-center justify-between gap-x-3 gap-y-2 px-4 py-2">
 		<a
-			href={result ? "/modules" : `/modules/${moduleId}`}
+			href={result ? "/" : `/modules/${moduleId}`}
 			class="btn btn-secondary h-[38px] shrink-0 px-3 text-[13px]"
 		>
 			<ArrowLeft class="h-4 w-4 shrink-0" strokeWidth={2} aria-hidden="true" />
@@ -230,7 +230,7 @@
 				</p>
 
 				<div class="mt-5 flex flex-wrap gap-3">
-					<a href="/modules" class="btn btn-primary h-[44px] px-5 text-[14px]">
+					<a href="/" class="btn btn-primary h-[44px] px-5 text-[14px]">
 						Back to Modules
 					</a>
 				</div>

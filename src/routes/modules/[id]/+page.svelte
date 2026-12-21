@@ -358,7 +358,7 @@
 <!-- Sticky 56px Minimal Lesson Header -->
 <header class="sticky top-0 z-20 border-b border-border-subtle bg-surface">
 	<div class="mx-auto flex min-h-[56px] max-w-4xl flex-wrap items-center justify-between gap-x-3 gap-y-2 px-4 py-2">
-		<a href="/modules" class="btn btn-secondary h-[38px] shrink-0 px-3 text-[13px]">
+		<a href="/" class="btn btn-secondary h-[38px] shrink-0 px-3 text-[13px]">
 			<ArrowLeft class="h-4 w-4 shrink-0" strokeWidth={2} aria-hidden="true" />
 			<span>Modules</span>
 		</a>
@@ -403,7 +403,7 @@
 				<p class="text-[15px] font-semibold text-critical">Unable to open training module</p>
 				<p class="mt-0.5 text-[13px] text-ink-secondary">{error}</p>
 			</div>
-			<a href="/modules" class="btn btn-secondary h-[44px] px-4 text-[14px]">Back to Modules</a>
+			<a href="/" class="btn btn-secondary h-[44px] px-4 text-[14px]">Back to Modules</a>
 		</div>
 	{:else if !play}
 		<div class="space-y-4">

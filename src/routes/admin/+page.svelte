@@ -33,6 +33,7 @@
 		title: string;
 		work_areas: string[];
 		staff_ids: string[];
+		lifetime_months?: number | null;
 		visible: boolean;
 		video_filename: string;
 	};
@@ -99,6 +100,8 @@
 	let fileholdFolderPath = $state("Human Resources/Scanned Personnel Records/{StaffID}");
 	let fileholdSchema = $state("HR-WHS");
 	let savingFilehold = $state(false);
+	let swpSyncEnabled = $state(false);
+	let savingSwpSync = $state(false);
 	let maintenance = $state(false);
 	let forceBuild = $state(false);
 	let updating = $state(false);
@@ -126,6 +129,7 @@
 	let docLookupPending = $state(false);
 	let docLookupError = $state("");
 	let docLookupMatched = $state("");
+	let lifetimeMonths = $state<number | null>(null);
 	let title = $state("");
 	let availableWorkAreas = $state<string[]>([]);
 	let selectedWorkAreas = $state<string[]>([]);
@@ -560,6 +564,7 @@
 			filehold_enabled: boolean;
 			filehold_folder_path: string;
 			filehold_schema: string;
+			swp_sync_enabled: boolean;
 			maintenance: boolean;
 		}>("/api/admin/settings");
 		videoPath = settings.video_base_path;
@@ -569,6 +574,7 @@
 		fileholdEnabled = settings.filehold_enabled;
 		fileholdFolderPath = settings.filehold_folder_path;
 		fileholdSchema = settings.filehold_schema;
+		swpSyncEnabled = settings.swp_sync_enabled === true;
 		maintenance = settings.maintenance;
 		staffKey = "";
 		modules = await api<ModuleRow[]>("/api/admin/modules");
@@ -675,6 +681,36 @@
 		}
 	}
 
+	async function saveSwpSyncSettings(event: Event) {
+		event.preventDefault();
+		error = "";
+		savingSwpSync = true;
+		try {
+			const saved = await api<{ swp_sync_enabled: boolean }>(
+				"/api/admin/settings",
+				{
+					method: "PUT",
+					body: JSON.stringify({
+						swp_sync_enabled: swpSyncEnabled,
+					}),
+				},
+			);
+			swpSyncEnabled = saved.swp_sync_enabled === true;
+			toast.push({
+				title: "SWP sync settings saved",
+				subtitle: swpSyncEnabled
+					? "Completions will write back to SWP."
+					: "SWP write-back paused.",
+				tone: "compliant",
+			});
+		} catch (err) {
+			error =
+				err instanceof Error ? err.message : "Could not save SWP sync settings";
+		} finally {
+			savingSwpSync = false;
+		}
+	}
+
 	async function lookupDocId() {
 		const raw = docId.trim();
 		if (!raw || docLookupPending) return;
@@ -682,16 +718,20 @@
 		docLookupMatched = "";
 		docLookupPending = true;
 		try {
-			const result = await api<{ doc_id: string; name: string }>(
-				"/api/admin/swp/doc",
-				{
-					method: "POST",
-					body: JSON.stringify({ doc_id: raw }),
-				},
-			);
+			const result = await api<{
+				doc_id: string;
+				name: string;
+				lifetime_months?: number | null;
+			}>("/api/admin/swp/doc", {
+				method: "POST",
+				body: JSON.stringify({ doc_id: raw }),
+			});
 			docId = result.doc_id;
 			title = result.name;
-			docLookupMatched = result.name;
+			lifetimeMonths = result.lifetime_months ?? null;
+			docLookupMatched = lifetimeMonths
+				? `${result.name} · Renews every ${lifetimeMonths} ${lifetimeMonths === 1 ? "month" : "months"}`
+				: `${result.name} · No renewal`;
 		} catch (err) {
 			docLookupError =
 				err instanceof Error ? err.message : "Could not look up DocID";
@@ -825,6 +865,7 @@
 		docLookupPending = false;
 		docLookupError = "";
 		docLookupMatched = "";
+		lifetimeMonths = null;
 		title = "";
 		selectedWorkAreas = [];
 		workAreaPickerOpen = false;
@@ -867,6 +908,7 @@
 				work_areas: string[];
 				staff_ids: string[];
 				staff_members: StaffMember[];
+				lifetime_months?: number | null;
 				visible: boolean;
 				video_filename: string;
 				segments: {
@@ -881,6 +923,7 @@
 			docLookupPending = false;
 			docLookupError = "";
 			docLookupMatched = "";
+			lifetimeMonths = detail.lifetime_months ?? null;
 			title = detail.title;
 			selectedWorkAreas = [...detail.work_areas];
 			workAreaPickerOpen = false;
@@ -963,6 +1006,7 @@
 					title,
 					work_areas: selectedWorkAreas,
 					staff_ids: selectedStaff.map((member) => member.staff_id),
+					lifetime_months: lifetimeMonths,
 					visible,
 					video_filename: filename,
 					segments: payloadSegments,
@@ -1724,6 +1768,46 @@
 								<span>{savingFilehold ? "Saving…" : "Save FileHold Settings"}</span>
 							</button>
 						</form>
+
+						<form class="card-surface space-y-4 border-border p-5 lg:col-span-2" onsubmit={saveSwpSyncSettings}>
+							<div class="flex flex-wrap items-start justify-between gap-2">
+								<div>
+									<h2 class="font-display text-[16px] font-semibold text-ink">SWP Completion Write-Back</h2>
+									<p class="mt-0.5 text-[13px] text-ink-secondary">
+										Writes completed modules back to SWP via <code class="font-mono text-[12px]">SaveSWPCompletion</code> using the saved Vision API key. Non-numeric test DocIDs are skipped.
+									</p>
+								</div>
+								{#if !staffKeySet}
+									<StatusBadge tone="warning" label="Needs Vision Key" />
+								{:else if swpSyncEnabled}
+									<StatusBadge tone="compliant" label="Active" />
+								{:else}
+									<StatusBadge tone="pending" label="Paused" />
+								{/if}
+							</div>
+
+							<label class="flex cursor-pointer items-center gap-2.5 rounded-md border border-border-subtle bg-canvas px-3.5 py-2.5 text-[13px] font-semibold text-ink">
+								<input
+									type="checkbox"
+									bind:checked={swpSyncEnabled}
+									class="h-4 w-4 accent-navy"
+								/>
+								<span>Write completed modules back to SWP (SaveSWPCompletion)</span>
+							</label>
+
+							<p class="text-[12px] text-ink-muted">
+								Keep paused until IT updates <code class="font-mono text-[11px]">SaveSWPCompletion</code> to auto-link employees who are not yet assigned in the SWP Link page.
+							</p>
+
+							<button
+								type="submit"
+								disabled={savingSwpSync}
+								class="btn btn-primary h-[36px] px-4 text-[12px]"
+							>
+								<Save class="h-3.5 w-3.5" strokeWidth={2} aria-hidden="true" />
+								<span>{savingSwpSync ? "Saving…" : "Save SWP Sync Settings"}</span>
+							</button>
+						</form>
 					</div>
 				{:else}
 					<!-- Maintenance & Updates -->
@@ -1873,6 +1957,7 @@
 								oninput={() => {
 									docLookupError = "";
 									docLookupMatched = "";
+									lifetimeMonths = null;
 								}}
 								onkeydown={(event) => {
 									if (event.key === "Enter") {
@@ -1901,6 +1986,11 @@
 						{:else if docLookupError}
 							<p role="alert" class="mt-1 text-[12px] font-medium text-critical">
 								{docLookupError}
+							</p>
+						{/if}
+						{#if lifetimeMonths !== null}
+							<p class="mt-1.5 inline-flex items-center rounded-full border border-navy-tint-border bg-navy-tint px-2.5 py-0.5 text-[11px] font-semibold text-navy">
+								SWP Renewal: Every {lifetimeMonths} {lifetimeMonths === 1 ? "month" : "months"}
 							</p>
 						{/if}
 					</div>

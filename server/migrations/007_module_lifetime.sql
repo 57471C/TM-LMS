@@ -1,0 +1,1 @@
+ALTER TABLE modules ADD COLUMN IF NOT EXISTS lifetime_months INT NULL;

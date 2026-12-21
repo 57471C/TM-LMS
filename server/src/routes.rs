@@ -278,7 +278,11 @@ async fn admin_lookup_swp_doc(
         _ => ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "SWP lookup is unavailable"),
     })?;
     match state.integrations.lookup_swp_doc(&api, doc_id).await {
-        Ok(Some(name)) => Ok(Json(json!({ "doc_id": doc_id, "name": name }))),
+        Ok(Some(info)) => Ok(Json(json!({
+            "doc_id": doc_id,
+            "name": info.name,
+            "lifetime_months": info.lifetime_months,
+        }))),
         Ok(None) => Err(ApiError::new(StatusCode::NOT_FOUND, "Unknown DocID in SWP")),
         Err(IntegrationError::NotConfigured) => Err(ApiError::new(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -297,6 +301,34 @@ async fn admin_lookup_swp_doc(
             "SWP lookup is unavailable",
         )),
     }
+}
+
+async fn save_completion_to_swp(
+    state: &AppState,
+    staff_id: &str,
+    doc_id: &str,
+    completed_at: chrono::DateTime<chrono::Utc>,
+) -> Result<(), IntegrationError> {
+    let enabled = state
+        .db
+        .get_setting("swp_sync_enabled")
+        .await
+        .map_err(|err| IntegrationError::Unavailable(err.to_string()))?;
+    if enabled.as_deref() != Some("1") {
+        return Err(IntegrationError::NotConfigured);
+    }
+    let Ok(numeric_doc_id) = doc_id.trim().parse::<i64>() else {
+        return Err(IntegrationError::NotConfigured);
+    };
+    let api = configured_vision_api(state).await?;
+    let completed_date = completed_at
+        .with_timezone(&chrono::Local)
+        .format("%Y-%m-%d")
+        .to_string();
+    state
+        .integrations
+        .save_swp_completion(&api, staff_id, numeric_doc_id, &completed_date, 2)
+        .await
 }
 
 async fn upload_certificate_to_filehold(
@@ -359,8 +391,10 @@ struct ModuleQuery {
 #[derive(Serialize)]
 struct ModuleListResponse {
     staff_id: String,
+    name: String,
     work_area: String,
     work_areas: Vec<String>,
+    swp_sync_available: bool,
     modules: Vec<ModuleListItem>,
 }
 
@@ -379,15 +413,55 @@ async fn list_modules(
         .as_deref()
         .map(str::trim)
         .filter(|value| !value.is_empty() && *value != "all");
-    let modules = state
+    let mut modules = state
         .db
         .list_modules(&employee.staff_id, &employee.work_area, filter)
         .await?;
+    let mut numeric_ids: Vec<i64> = modules
+        .iter()
+        .filter_map(|m| m.doc_id.trim().parse::<i64>().ok())
+        .collect();
+    numeric_ids.sort_unstable();
+    numeric_ids.dedup();
+
+    let mut swp_sync_available = false;
+    if !numeric_ids.is_empty() {
+        if let Ok(api) = configured_vision_api(&state).await {
+            match state
+                .integrations
+                .list_employee_swp_status(&api, &employee.staff_id, &numeric_ids)
+                .await
+            {
+                Ok(statuses) => {
+                    swp_sync_available = true;
+                    for item in &mut modules {
+                        if let Ok(doc_num) = item.doc_id.trim().parse::<i64>() {
+                            if let Some(found) = statuses.iter().find(|s| s.doc_id == doc_num) {
+                                item.swp_status = Some(found.status.clone());
+                                item.swp_last_completed = found.last_completed.clone();
+                                item.swp_next_due = found.next_due.clone();
+                            }
+                        }
+                    }
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        ?err,
+                        staff_id = %employee.staff_id,
+                        "SWP status lookup unavailable"
+                    );
+                }
+            }
+        }
+    }
+
     let work_areas = state.db.work_areas_for(&employee.work_area).await?;
     Ok(Json(ModuleListResponse {
         staff_id: employee.staff_id,
+        name: employee.name,
         work_area: employee.work_area,
         work_areas,
+        swp_sync_available,
         modules,
     }))
 }
@@ -1066,13 +1140,8 @@ async fn complete_module(
     let mut filehold_status = "skipped".to_string();
     let mut filehold_id = None;
     let mut exceptions = Vec::new();
-    let completed = record.completed_at.to_rfc3339();
 
-    match state
-        .integrations
-        .update_completion(&staff_id, &module.doc_id, &completed, "Completed")
-        .await
-    {
+    match save_completion_to_swp(&state, &staff_id, &module.doc_id, record.completed_at).await {
         Ok(()) => swp_status = "ok".to_string(),
         Err(IntegrationError::NotConfigured) => {}
         Err(err) => {
@@ -1086,7 +1155,7 @@ async fn complete_module(
                     completion_id: Some(record.id),
                     kind: "swp_update".into(),
                     message: message.clone(),
-                    detail: json!({ "doc_id": module.doc_id, "status": "Completed" }),
+                    detail: json!({ "doc_id": module.doc_id, "status": 2 }),
                 })
                 .await?;
             exceptions.push(ExceptionBrief {
@@ -1360,16 +1429,14 @@ async fn retry_exception(
         .await?
         .ok_or_else(|| ApiError::bad("Completion record is missing"))?;
     let result = match exception.kind.as_str() {
-        "swp_update" => state
-            .integrations
-            .update_completion(
-                &completion.staff_id,
-                &completion.doc_id,
-                &completion.completed_at.to_rfc3339(),
-                "Completed",
-            )
-            .await
-            .map(|_| None),
+        "swp_update" => save_completion_to_swp(
+            &state,
+            &completion.staff_id,
+            &completion.doc_id,
+            completion.completed_at,
+        )
+        .await
+        .map(|_| None),
         "filehold_upload" => {
             let module_title = match state.db.module_detail(completion.module_id).await? {
                 Some((module, _)) => module.title,
@@ -1461,6 +1528,7 @@ struct AdminModuleDetail {
     work_areas: Vec<String>,
     staff_ids: Vec<String>,
     staff_members: Vec<Employee>,
+    lifetime_months: Option<i32>,
     visible: bool,
     video_filename: String,
     segments: Vec<AdminSegment>,
@@ -1500,6 +1568,7 @@ async fn admin_module(
         work_areas: module.work_areas,
         staff_ids: module.staff_ids,
         staff_members,
+        lifetime_months: module.lifetime_months,
         visible: module.visible,
         video_filename: module.video_filename,
         segments: segments
@@ -1531,6 +1600,8 @@ struct ModuleBody {
     work_areas: Vec<String>,
     #[serde(default)]
     staff_ids: Vec<String>,
+    #[serde(default)]
+    lifetime_months: Option<i32>,
     visible: bool,
     video_filename: String,
     segments: Vec<SegmentBody>,
@@ -1654,12 +1725,14 @@ fn draft_from(body: ModuleBody) -> Result<ModuleDraft, ApiError> {
         ));
     }
     let staff_ids = normalize_staff_ids(body.staff_ids)?;
+    let lifetime_months = body.lifetime_months.filter(|&months| months > 0);
     Ok(ModuleDraft {
         id: body.id,
         doc_id,
         title,
         work_areas,
         staff_ids,
+        lifetime_months,
         visible: body.visible,
         video_filename: body.video_filename.trim().to_string(),
         segments,
@@ -1878,6 +1951,7 @@ struct SettingsBody {
     filehold_enabled: Option<bool>,
     filehold_folder_path: Option<String>,
     filehold_schema: Option<String>,
+    swp_sync_enabled: Option<bool>,
 }
 
 async fn put_settings(
@@ -1892,7 +1966,11 @@ async fn put_settings(
     let touches_filehold = body.filehold_enabled.is_some()
         || body.filehold_folder_path.is_some()
         || body.filehold_schema.is_some();
-    if body.video_base_path.is_none() && !touches_staff && !touches_filehold {
+    if body.video_base_path.is_none()
+        && !touches_staff
+        && !touches_filehold
+        && body.swp_sync_enabled.is_none()
+    {
         return Err(ApiError::bad("Nothing to save"));
     }
     if let Some(path) = body.video_base_path.as_deref() {
@@ -1924,6 +2002,12 @@ async fn put_settings(
         let checked =
             check_filehold_schema(schema).map_err(|err| ApiError::bad(err.to_string()))?;
         state.db.set_setting("filehold_schema", &checked).await?;
+    }
+    if let Some(enabled) = body.swp_sync_enabled {
+        state
+            .db
+            .set_setting("swp_sync_enabled", if enabled { "1" } else { "0" })
+            .await?;
     }
     Ok(Json(public_settings(&state).await?))
 }
@@ -1965,6 +2049,7 @@ async fn public_settings(state: &AppState) -> Result<Value, ApiError> {
         .await?
         .filter(|value| !value.trim().is_empty())
         .unwrap_or_else(|| DEFAULT_FILEHOLD_SCHEMA.to_string());
+    let swp_sync_enabled = state.db.get_setting("swp_sync_enabled").await?.as_deref() == Some("1");
     let maintenance = maintenance_on(state).await?;
     Ok(json!({
         "video_base_path": path,
@@ -1974,6 +2059,7 @@ async fn public_settings(state: &AppState) -> Result<Value, ApiError> {
         "filehold_enabled": filehold_enabled,
         "filehold_folder_path": filehold_folder_path,
         "filehold_schema": filehold_schema,
+        "swp_sync_enabled": swp_sync_enabled,
         "maintenance": maintenance,
     }))
 }

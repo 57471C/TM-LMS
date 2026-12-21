@@ -255,7 +255,7 @@ impl Db {
         let filter = work_area_filter.map(|value| value.to_string());
         let rows = client
             .query(
-                "SELECT m.id, m.doc_id, m.title, m.work_areas,
+                "SELECT m.id, m.doc_id, m.title, m.work_areas, m.lifetime_months,
                         (SELECT MAX(c.completed_at) FROM completions c
                          WHERE c.staff_id = $1 AND c.module_id = m.id) AS last_completed_at,
                         COALESCE(p.position_seconds, 0) AS position_seconds,
@@ -311,7 +311,7 @@ impl Db {
         let client = self.pool.get().await?;
         let Some(row) = client
             .query_opt(
-                "SELECT id, doc_id, title, work_areas, staff_ids, visible, video_filename FROM modules WHERE id = $1",
+                "SELECT id, doc_id, title, work_areas, staff_ids, lifetime_months, visible, video_filename FROM modules WHERE id = $1",
                 &[&id],
             )
             .await?
@@ -734,7 +734,7 @@ impl Db {
         let client = self.pool.get().await?;
         let rows = client
             .query(
-                "SELECT id, doc_id, title, work_areas, staff_ids, visible, video_filename
+                "SELECT id, doc_id, title, work_areas, staff_ids, lifetime_months, visible, video_filename
                  FROM modules ORDER BY title",
                 &[],
             )
@@ -747,13 +747,14 @@ impl Db {
         let tx = client.transaction().await?;
         let id = draft.id.unwrap_or_else(Uuid::new_v4);
         tx.execute(
-            "INSERT INTO modules (id, doc_id, title, work_areas, staff_ids, visible, video_filename)
-             VALUES ($1, $2, $3, $4, $5, $6, $7)
+            "INSERT INTO modules (id, doc_id, title, work_areas, staff_ids, lifetime_months, visible, video_filename)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
              ON CONFLICT (id) DO UPDATE SET
                 doc_id = EXCLUDED.doc_id,
                 title = EXCLUDED.title,
                 work_areas = EXCLUDED.work_areas,
                 staff_ids = EXCLUDED.staff_ids,
+                lifetime_months = EXCLUDED.lifetime_months,
                 visible = EXCLUDED.visible,
                 video_filename = EXCLUDED.video_filename",
             &[
@@ -762,6 +763,7 @@ impl Db {
                 &draft.title,
                 &draft.work_areas,
                 &draft.staff_ids,
+                &draft.lifetime_months,
                 &draft.visible,
                 &draft.video_filename,
             ],
@@ -981,6 +983,10 @@ fn module_list_item(row: Row) -> ModuleListItem {
         doc_id: row.get("doc_id"),
         title: row.get("title"),
         work_areas: row.get("work_areas"),
+        lifetime_months: row.get("lifetime_months"),
+        swp_status: None,
+        swp_last_completed: None,
+        swp_next_due: None,
         last_completed_at: row.get("last_completed_at"),
         in_progress: has_progress && segment_count > 0 && resolved < segment_count,
         position_seconds: row.get("position_seconds"),
@@ -996,6 +1002,7 @@ fn module_from(row: &Row) -> Module {
         title: row.get("title"),
         work_areas: row.get("work_areas"),
         staff_ids: row.get("staff_ids"),
+        lifetime_months: row.get("lifetime_months"),
         visible: row.get("visible"),
         video_filename: row.get("video_filename"),
     }
