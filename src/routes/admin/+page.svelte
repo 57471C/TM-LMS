@@ -32,6 +32,17 @@
 		visible: boolean;
 		video_filename: string;
 	};
+	type VideoFile = {
+		filename: string;
+		size_bytes: number;
+	};
+	type VideoListing = {
+		base_path: string;
+		available: boolean;
+		error: string | null;
+		videos: VideoFile[];
+		skipped_mp4s: string[];
+	};
 	type StaffMember = {
 		staff_id: string;
 		name: string;
@@ -107,7 +118,14 @@
 	let staffDropdownOpen = $state(false);
 	let staffSuggestSeq = 0;
 	let staffSuggestTimer: ReturnType<typeof setTimeout> | null = null;
-	let filename = $state("sample.mp4");
+	let filename = $state("");
+	let availableVideos = $state<VideoFile[]>([]);
+	let videoFolderAvailable = $state(true);
+	let videoFolderError = $state("");
+	let skippedMp4s = $state<string[]>([]);
+	let loadingVideos = $state(false);
+	let videoPickerOpen = $state(false);
+	let videoQuery = $state("");
 	let visible = $state(true);
 	let editing = $state<string | null>(null);
 	let segments = $state<DraftSegment[]>([blankSegment()]);
@@ -150,6 +168,19 @@
 		if (!query) return allWorkAreaOptions;
 		return allWorkAreaOptions.filter((area) => area.toLowerCase().includes(query));
 	});
+	const filteredVideos = $derived.by(() => {
+		const query = videoQuery.trim().toLowerCase();
+		if (!query) return availableVideos;
+		return availableVideos.filter((video) =>
+			video.filename.toLowerCase().includes(query),
+		);
+	});
+	const selectedVideoEntry = $derived(
+		availableVideos.find((video) => video.filename === filename.trim()) ?? null,
+	);
+	const selectedVideoMissing = $derived(
+		!!filename.trim() && videoFolderAvailable && !selectedVideoEntry,
+	);
 
 	const allocationSummary = $derived.by(() => {
 		const areas = selectedWorkAreas.length;
@@ -404,6 +435,34 @@
 		return { ok: true, choices, correct_indices: correctIndices };
 	}
 
+	function formatBytes(bytes: number): string {
+		if (!Number.isFinite(bytes) || bytes < 1024) return `${Math.max(0, Math.round(bytes))} B`;
+		const kb = bytes / 1024;
+		if (kb < 1024) return `${kb.toFixed(kb >= 100 ? 0 : 1)} KB`;
+		const mb = kb / 1024;
+		if (mb < 1024) return `${mb.toFixed(mb >= 100 ? 0 : 1)} MB`;
+		return `${(mb / 1024).toFixed(2)} GB`;
+	}
+
+	async function loadVideos() {
+		loadingVideos = true;
+		try {
+			const listing = await api<VideoListing>("/api/admin/videos");
+			availableVideos = listing.videos;
+			videoFolderAvailable = listing.available;
+			videoFolderError = listing.error ?? "";
+			skippedMp4s = listing.skipped_mp4s ?? [];
+		} catch (err) {
+			availableVideos = [];
+			videoFolderAvailable = false;
+			videoFolderError =
+				err instanceof Error ? err.message : "Could not load video folder";
+			skippedMp4s = [];
+		} finally {
+			loadingVideos = false;
+		}
+	}
+
 	async function load() {
 		await api("/api/admin/me");
 		ready = true;
@@ -429,6 +488,7 @@
 		modules = await api<ModuleRow[]>("/api/admin/modules");
 		exceptions = await api<ExceptionRow[]>("/api/admin/exceptions");
 		availableWorkAreas = await api<string[]>("/api/admin/work-areas");
+		void loadVideos();
 	}
 
 	onMount(() => {
@@ -447,6 +507,7 @@
 				body: JSON.stringify({ video_base_path: videoPath }),
 			});
 			videoPath = saved.video_base_path;
+			void loadVideos();
 			toast.push({
 				title: "Video folder saved",
 				subtitle: videoPath || "Updated MP4 base path",
@@ -694,7 +755,9 @@
 			clearTimeout(staffSuggestTimer);
 			staffSuggestTimer = null;
 		}
-		filename = "sample.mp4";
+		filename = "";
+		videoPickerOpen = false;
+		videoQuery = "";
 		visible = true;
 		segments = [blankSegment()];
 		modalError = "";
@@ -703,6 +766,7 @@
 	function openNewModal() {
 		resetForm();
 		modalOpen = true;
+		void loadVideos();
 	}
 
 	async function edit(item: ModuleRow) {
@@ -745,7 +809,10 @@
 			staffSuggestions = [];
 			staffDropdownOpen = false;
 			filename = detail.video_filename;
+			videoPickerOpen = false;
+			videoQuery = "";
 			visible = detail.visible;
+			void loadVideos();
 			segments = detail.segments.map((segment) => ({
 				title: segment.title,
 				start_seconds: segment.start_seconds,
@@ -1535,16 +1602,131 @@
 						/>
 					</div>
 
-					<div>
-						<label for="m-file" class="mb-1 block text-[12px] font-semibold text-ink">
-							MP4 Filename
-						</label>
-						<input
-							id="m-file"
-							type="text"
-							bind:value={filename}
-							class="field-input h-[40px] font-mono text-[13px]"
-						/>
+					<div class="space-y-2">
+						<div class="flex items-center justify-between gap-2">
+							<label for="m-file" class="block text-[12px] font-semibold text-ink">
+								Video File (MP4)
+							</label>
+							<button
+								type="button"
+								disabled={loadingVideos}
+								onclick={() => void loadVideos()}
+								class="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-semibold text-navy hover:bg-navy-tint disabled:opacity-50"
+							>
+								<RefreshCw
+									class={`h-3 w-3 ${loadingVideos ? "animate-spin" : ""}`}
+									strokeWidth={2}
+									aria-hidden="true"
+								/>
+								<span>{loadingVideos ? "Refreshing…" : "Refresh"}</span>
+							</button>
+						</div>
+
+						<div class="flex min-h-[40px] items-center justify-between gap-2 rounded-md border border-border bg-white px-3 py-1.5">
+							<button
+								type="button"
+								onclick={() => (videoPickerOpen = !videoPickerOpen)}
+								class="min-w-0 flex-1 text-left"
+							>
+								{#if filename.trim()}
+									<span class="block font-mono text-[13px] text-ink [overflow-wrap:anywhere]">
+										{filename}
+									</span>
+									{#if selectedVideoEntry}
+										<span class="block font-mono text-[11px] text-ink-muted tabular-nums">
+											{formatBytes(selectedVideoEntry.size_bytes)}
+										</span>
+									{/if}
+								{:else}
+									<span class="text-[13px] text-ink-secondary">
+										Select a video file…
+									</span>
+								{/if}
+							</button>
+							<button
+								type="button"
+								onclick={() => (videoPickerOpen = !videoPickerOpen)}
+								aria-expanded={videoPickerOpen}
+								class="inline-flex shrink-0 items-center gap-1 rounded px-2 py-1 text-[12px] font-semibold text-navy hover:bg-navy-tint"
+							>
+								<span>{videoPickerOpen ? "Done" : "Select"}</span>
+								<ChevronDown
+									class={`h-3.5 w-3.5 transition-transform duration-150 ${videoPickerOpen ? "rotate-180" : ""}`}
+									strokeWidth={2}
+									aria-hidden="true"
+								/>
+							</button>
+						</div>
+
+						{#if videoPickerOpen && videoFolderAvailable}
+							<div class="space-y-2.5 rounded-lg border border-border bg-surface p-3">
+								<input
+									type="text"
+									bind:value={videoQuery}
+									placeholder="Filter MP4 files…"
+									class="field-input h-[34px] bg-white text-[13px]"
+								/>
+								{#if loadingVideos && availableVideos.length === 0}
+									<p class="py-2 text-center text-[12px] text-ink-muted">
+										Loading videos…
+									</p>
+								{:else if filteredVideos.length === 0}
+									<p class="py-2 text-center text-[12px] text-ink-muted">
+										{availableVideos.length === 0
+											? "No valid .mp4 files found in the video folder."
+											: "No matching .mp4 files."}
+									</p>
+								{:else}
+									<div class="max-h-56 space-y-1 overflow-y-auto pr-1">
+										{#each filteredVideos as video (video.filename)}
+											{@const active = video.filename === filename}
+											<button
+												type="button"
+												onclick={() => {
+													filename = video.filename;
+													videoPickerOpen = false;
+													videoQuery = "";
+												}}
+												class={`flex w-full items-start justify-between gap-2 rounded px-2.5 py-2 text-left text-[12px] transition-colors ${
+													active
+														? "bg-navy-tint font-medium text-navy"
+														: "text-ink hover:bg-canvas"
+												}`}
+											>
+												<span class="min-w-0 flex-1 font-mono [overflow-wrap:anywhere]">
+													{video.filename}
+												</span>
+												<span class="shrink-0 font-mono text-[11px] text-ink-muted tabular-nums">
+													{formatBytes(video.size_bytes)}
+												</span>
+											</button>
+										{/each}
+									</div>
+								{/if}
+							</div>
+						{/if}
+
+						{#if !videoFolderAvailable}
+							<p role="alert" class="text-[12px] font-medium text-warning">
+								{videoFolderError || "Video folder is unavailable."} You can enter a filename manually until the folder is back online.
+							</p>
+							<input
+								id="m-file"
+								type="text"
+								bind:value={filename}
+								class="field-input h-[40px] font-mono text-[13px]"
+							/>
+						{:else if selectedVideoMissing}
+							<p role="alert" class="text-[12px] font-medium text-warning">
+								Not found in current video folder — choose an available file below.
+							</p>
+						{/if}
+
+						{#if videoFolderAvailable && skippedMp4s.length > 0}
+							<p class="text-[11px] text-ink-muted">
+								{skippedMp4s.length} .mp4 {skippedMp4s.length === 1 ? "file" : "files"} hidden because filename has spaces or special characters.
+							</p>
+						{/if}
 					</div>
 
 					<label class="flex h-[40px] cursor-pointer items-center gap-2 rounded-md border border-border-subtle bg-surface px-3 text-[13px] font-semibold text-ink">

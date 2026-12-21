@@ -1,10 +1,11 @@
 <script lang="ts">
-	import { afterNavigate } from "$app/navigation";
+	import { afterNavigate, goto } from "$app/navigation";
 	import { page } from "$app/state";
 	import { onMount } from "svelte";
 	import {
 		AlertTriangle,
 		LayoutGrid,
+		LogOut,
 		RefreshCw,
 		Shield,
 		User,
@@ -15,7 +16,7 @@
 	import ToastHost from "$lib/components/ToastHost.svelte";
 	import BreakUiToggle from "$lib/dev/BreakUiToggle.svelte";
 	import { getBreakDataset } from "$lib/dev/breakFixtures";
-	import { loadStaff, type StaffSession } from "$lib/staff";
+	import { clearStaff, loadStaff, type StaffSession } from "$lib/staff";
 
 	let { children } = $props();
 	let staff = $state<StaffSession | null>(null);
@@ -41,6 +42,14 @@
 
 	function refreshStaff() {
 		staff = loadStaff();
+	}
+
+	function switchStaff() {
+		clearStaff();
+		staff = null;
+		if (pathname !== "/") {
+			void goto("/");
+		}
 	}
 
 	async function checkMaintenance() {
@@ -150,7 +159,7 @@
 {:else if showLearnerShell && staff}
 	<div class="flex min-h-screen bg-canvas text-ink">
 		<!-- Desktop & Landscape Tablet Left Sidebar (>=1024px) -->
-		<aside class="no-print hidden w-64 shrink-0 flex-col justify-between border-r border-border-subtle bg-surface lg:flex">
+		<aside class="no-print hidden w-64 shrink-0 flex-col justify-between border-r border-border-subtle bg-surface lg:sticky lg:top-0 lg:flex lg:h-screen lg:overflow-y-auto">
 			<div>
 				<div class="flex h-16 flex-col justify-center border-b border-border-subtle px-5">
 					<BrandLockup variant="navy" size="sm" label="TRIPLE M LEARNING" />
@@ -199,6 +208,14 @@
 						StaffID {staff.staff_id}{#if staff.work_area} · <span dir="auto">{staff.work_area}</span>{/if}
 					</p>
 				</div>
+				<button
+					type="button"
+					onclick={switchStaff}
+					class="btn btn-secondary h-[38px] w-full px-3 text-[13px]"
+				>
+					<LogOut class="h-3.5 w-3.5 shrink-0" strokeWidth={2} aria-hidden="true" />
+					<span>Switch StaffID</span>
+				</button>
 				<a href="/admin/login" class="btn btn-secondary h-[36px] w-full px-3 text-[12px]">
 					<Shield class="h-3.5 w-3.5" strokeWidth={2} aria-hidden="true" />
 					<span>Admin Sign-In</span>
@@ -260,10 +277,18 @@
 					</a>
 				</nav>
 
-				<div class="hidden min-w-0 max-w-full items-center gap-2 sm:flex">
+				<div class="flex min-w-0 max-w-full flex-wrap items-center gap-2">
 					<span class="max-w-full rounded-2xl border border-border bg-surface-alt px-3 py-1 font-mono text-[12px] font-medium leading-[1.35] text-ink-secondary tabular-nums whitespace-normal [overflow-wrap:anywhere]">
-						{staff.staff_id} · <span dir="auto">{staff.name}</span>
+						{staff.staff_id} · <span dir="auto">{staff.name}</span>{#if staff.work_area} · <span dir="auto">{staff.work_area}</span>{/if}
 					</span>
+					<button
+						type="button"
+						onclick={switchStaff}
+						class="btn btn-secondary h-[38px] shrink-0 px-3 text-[13px]"
+					>
+						<LogOut class="h-3.5 w-3.5 shrink-0" strokeWidth={2} aria-hidden="true" />
+						<span>Switch StaffID</span>
+					</button>
 				</div>
 			</header>
 

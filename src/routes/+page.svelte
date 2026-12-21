@@ -41,17 +41,32 @@
 	}
 
 	onMount(() => {
+		const onStaffChange = () => {
+			if (!loadStaff()) {
+				request += 1;
+				staff = null;
+				completions = [];
+				pageIndex = 0;
+				staffId = "";
+				error = "";
+			}
+		};
+		window.addEventListener("tm-lms-staff-change", onStaffChange);
 		const saved = loadStaff();
-		if (!saved) return;
-		staff = saved;
-		refreshing = true;
-		void loadHistory(saved.staff_id)
-			.catch((err) => {
-				error = err instanceof Error ? err.message : "Could not refresh this StaffID";
-			})
-			.finally(() => {
-				refreshing = false;
-			});
+		if (saved) {
+			staff = saved;
+			refreshing = true;
+			void loadHistory(saved.staff_id)
+				.catch((err) => {
+					error = err instanceof Error ? err.message : "Could not refresh this StaffID";
+				})
+				.finally(() => {
+					refreshing = false;
+				});
+		}
+		return () => {
+			window.removeEventListener("tm-lms-staff-change", onStaffChange);
+		};
 	});
 
 	async function submit(event: Event) {

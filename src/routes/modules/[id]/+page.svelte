@@ -30,8 +30,10 @@
 	let picks = $state<Record<string, number[]>>({});
 	let questionErrors = $state<Record<string, string>>({});
 	let current = $state(0);
+	let maxWatched = $state(0);
 	let duration = $state(0);
 	let videoEl = $state<HTMLVideoElement | null>(null);
+	let lastPlaybackTime = 0;
 	let lastSave = 0;
 	let started = false;
 
@@ -54,10 +56,12 @@
 		if (play.can_seek) {
 			return Number.isFinite(duration) && duration > 0 ? duration : Number.POSITIVE_INFINITY;
 		}
-		if (!active) {
-			return Number.isFinite(duration) && duration > 0 ? duration : Number.POSITIVE_INFINITY;
-		}
-		return active.gate_seconds;
+		const gateLimit = active
+			? active.gate_seconds
+			: Number.isFinite(duration) && duration > 0
+				? duration
+				: Number.POSITIVE_INFINITY;
+		return Math.min(maxWatched, gateLimit);
 	}
 
 	function openQuiz() {
@@ -118,42 +122,72 @@
 	function onLoaded() {
 		if (!videoEl || !play) return;
 		duration = videoEl.duration || 0;
-		const startAt = Math.min(play.position_seconds, allowedTime());
+		const gateLimit = active
+			? active.gate_seconds
+			: duration > 0
+				? duration
+				: Number.POSITIVE_INFINITY;
+		const startAt = play.can_seek
+			? Math.min(play.position_seconds, duration || play.position_seconds)
+			: Math.min(play.position_seconds, gateLimit);
+		maxWatched = startAt;
+		lastPlaybackTime = startAt;
+		current = startAt;
 		if (startAt > 0.2) videoEl.currentTime = startAt;
-		if (!play.can_seek && active && videoEl.currentTime >= active.gate_seconds - 0.05) {
+		if (!play.can_seek && active && startAt >= active.gate_seconds - 0.05) {
 			openQuiz();
 		}
 	}
 
 	function clampPlayback() {
 		if (!videoEl || !play || play.can_seek) return;
+		if (videoEl.playbackRate !== 1) videoEl.playbackRate = 1;
 		const allowed = allowedTime();
 		if (videoEl.currentTime > allowed + 0.15) {
 			videoEl.currentTime = allowed;
-			videoEl.pause();
-			openQuiz();
+			current = allowed;
+			lastPlaybackTime = allowed;
+			if (active && allowed >= active.gate_seconds - 0.05) {
+				videoEl.pause();
+				openQuiz();
+			}
 		}
 	}
 
 	function onTime() {
 		if (!videoEl || !play) return;
-		current = videoEl.currentTime;
 		if (!play.can_seek) {
-			const allowed = allowedTime();
-			if (videoEl.currentTime > allowed + 0.2) {
-				videoEl.currentTime = allowed;
-				videoEl.pause();
-				openQuiz();
+			if (videoEl.playbackRate !== 1) videoEl.playbackRate = 1;
+			const gateLimit = active
+				? active.gate_seconds
+				: Number.isFinite(duration) && duration > 0
+					? duration
+					: Number.POSITIVE_INFINITY;
+			if (
+				!videoEl.paused &&
+				videoEl.currentTime > maxWatched &&
+				videoEl.currentTime - lastPlaybackTime <= 1.5
+			) {
+				maxWatched = Math.min(videoEl.currentTime, gateLimit);
+			} else if (videoEl.currentTime > maxWatched + 0.35) {
+				const clamped = Math.min(maxWatched, gateLimit);
+				videoEl.currentTime = clamped;
+				current = clamped;
+				lastPlaybackTime = clamped;
 				return;
 			}
 			if (active && !quizOpen && videoEl.currentTime >= active.gate_seconds - 0.05) {
+				maxWatched = Math.max(maxWatched, active.gate_seconds);
 				videoEl.currentTime = Math.min(videoEl.currentTime, active.gate_seconds);
+				current = videoEl.currentTime;
+				lastPlaybackTime = videoEl.currentTime;
 				videoEl.pause();
 				openQuiz();
 				return;
 			}
 		}
-		if (videoEl.playbackRate !== 1 && !play.can_seek) videoEl.playbackRate = 1;
+		current = videoEl.currentTime;
+		lastPlaybackTime = videoEl.currentTime;
 		const now = Date.now();
 		if (now - lastSave > 5000 && staff) {
 			lastSave = now;
@@ -162,18 +196,23 @@
 				body: JSON.stringify({
 					staff_id: staff.staff_id,
 					module_id: play.module_id,
-					position_seconds: videoEl.currentTime,
+					position_seconds: play.can_seek
+						? videoEl.currentTime
+						: Math.min(videoEl.currentTime, allowedTime()),
 				}),
 			}).catch(() => {});
 		}
 	}
 
 	function onScrub(event: Event) {
-		if (!videoEl || !play) return;
-		const value = Number((event.currentTarget as HTMLInputElement).value);
+		if (!videoEl || !play || quizOpen) return;
+		const input = event.currentTarget as HTMLInputElement;
+		const value = Number(input.value);
 		const next = play.can_seek ? value : Math.min(value, allowedTime());
+		if (!play.can_seek && value > next) input.value = String(next);
 		videoEl.currentTime = next;
 		current = next;
+		lastPlaybackTime = next;
 	}
 
 	function togglePlay() {
@@ -187,6 +226,8 @@
 		const target = Math.max(0, videoEl.currentTime + delta);
 		const next = play.can_seek ? target : Math.min(target, allowedTime());
 		videoEl.currentTime = next;
+		current = next;
+		lastPlaybackTime = next;
 		if (!play.can_seek && active && next >= active.gate_seconds - 0.05) openQuiz();
 	}
 
@@ -235,7 +276,18 @@
 				noticeTone = "critical";
 				notice = "Not passed. This segment will play again from the start. One try left.";
 				play.unlocked_segment = result.unlocked_segment;
+				maxWatched = result.restart_at_seconds;
+				lastPlaybackTime = result.restart_at_seconds;
+				current = result.restart_at_seconds;
 				quizOpen = false;
+				void api("/api/progress", {
+					method: "POST",
+					body: JSON.stringify({
+						staff_id: staff.staff_id,
+						module_id: play.module_id,
+						position_seconds: result.restart_at_seconds,
+					}),
+				}).catch(() => {});
 				if (videoEl) {
 					videoEl.currentTime = result.restart_at_seconds;
 					void videoEl.play();
@@ -255,6 +307,9 @@
 			quizOpen = false;
 			if (videoEl) {
 				const nextTime = Math.min(videoEl.duration || checkpointAt, checkpointAt + 0.05);
+				maxWatched = Math.max(maxWatched, nextTime);
+				lastPlaybackTime = nextTime;
+				current = nextTime;
 				if (videoEl.currentTime >= checkpointAt - 0.05) videoEl.currentTime = nextTime;
 				void videoEl.play();
 			}
@@ -277,6 +332,9 @@
 				method: "POST",
 				body: JSON.stringify({ staff_id: staff.staff_id, refresher: true }),
 			});
+			maxWatched = 0;
+			lastPlaybackTime = 0;
+			current = 0;
 			if (videoEl) {
 				videoEl.currentTime = 0;
 				void videoEl.play();
@@ -449,7 +507,7 @@
 						<button
 							type="button"
 							onclick={() => skip(5)}
-							disabled={quizOpen}
+							disabled={quizOpen || (!play.can_seek && current >= allowedTime() - 0.1)}
 							class="btn btn-secondary h-[44px] px-3.5 text-[14px]"
 						>
 							<RotateCw class="h-4 w-4" strokeWidth={2} aria-hidden="true" />

@@ -14,8 +14,80 @@ use axum::http::{header, HeaderMap, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::Router;
+use serde::Serialize;
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio_util::io::ReaderStream;
+
+#[derive(Debug, Clone, Serialize)]
+pub struct VideoEntry {
+    pub filename: String,
+    pub size_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct VideoListing {
+    pub base_path: String,
+    pub available: bool,
+    pub error: Option<String>,
+    pub videos: Vec<VideoEntry>,
+    pub skipped_mp4s: Vec<String>,
+}
+
+pub async fn list_videos(base: &Path) -> VideoListing {
+    let base_display = base.display().to_string();
+    let Ok(mut dir) = tokio::fs::read_dir(base).await else {
+        return VideoListing {
+            base_path: base_display,
+            available: false,
+            error: Some("Video folder is not available".to_string()),
+            videos: Vec::new(),
+            skipped_mp4s: Vec::new(),
+        };
+    };
+
+    let mut videos = Vec::new();
+    let mut skipped_mp4s = Vec::new();
+    while let Ok(Some(entry)) = dir.next_entry().await {
+        let name_os = entry.file_name();
+        let Some(name) = name_os.to_str() else {
+            continue;
+        };
+        let Ok(meta) = tokio::fs::metadata(entry.path()).await else {
+            continue;
+        };
+        if !meta.is_file() {
+            continue;
+        }
+        if safe_filename(name) {
+            videos.push(VideoEntry {
+                filename: name.to_string(),
+                size_bytes: meta.len(),
+            });
+        } else if name.to_ascii_lowercase().ends_with(".mp4") {
+            skipped_mp4s.push(name.to_string());
+        }
+    }
+
+    videos.sort_by(|a, b| {
+        a.filename
+            .to_ascii_lowercase()
+            .cmp(&b.filename.to_ascii_lowercase())
+            .then_with(|| a.filename.cmp(&b.filename))
+    });
+    skipped_mp4s.sort_by(|a, b| {
+        a.to_ascii_lowercase()
+            .cmp(&b.to_ascii_lowercase())
+            .then_with(|| a.cmp(b))
+    });
+
+    VideoListing {
+        base_path: base_display,
+        available: true,
+        error: None,
+        videos,
+        skipped_mp4s,
+    }
+}
 
 #[derive(Clone)]
 pub struct VideoConfig {
@@ -211,4 +283,40 @@ async fn handle(
         .and_then(|value| value.to_str().ok())
         .map(|value| value.to_string());
     stream_response(&base, &file, &method, range.as_deref()).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn list_videos_filters_and_sorts_mp4_files() {
+        let dir = std::env::temp_dir().join(format!("tm-lms-video-test-{}", uuid::Uuid::new_v4()));
+        tokio::fs::create_dir_all(&dir).await.unwrap();
+
+        tokio::fs::write(dir.join("zebra.mp4"), b"12345")
+            .await
+            .unwrap();
+        tokio::fs::write(dir.join("Alpha.MP4"), b"123").await.unwrap();
+        tokio::fs::write(dir.join("has space.mp4"), b"12")
+            .await
+            .unwrap();
+        tokio::fs::write(dir.join(".hidden.mp4"), b"1")
+            .await
+            .unwrap();
+        tokio::fs::write(dir.join("notes.txt"), b"ignore")
+            .await
+            .unwrap();
+
+        let listing = list_videos(&dir).await;
+        let _ = tokio::fs::remove_dir_all(&dir).await;
+
+        assert!(listing.available);
+        assert!(listing.error.is_none());
+        let names: Vec<&str> = listing.videos.iter().map(|v| v.filename.as_str()).collect();
+        assert_eq!(names, vec!["Alpha.MP4", "zebra.mp4"]);
+        assert_eq!(listing.videos[0].size_bytes, 3);
+        assert_eq!(listing.videos[1].size_bytes, 5);
+        assert_eq!(listing.skipped_mp4s, vec![".hidden.mp4", "has space.mp4"]);
+    }
 }

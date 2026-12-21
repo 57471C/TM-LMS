@@ -55,6 +55,7 @@ pub fn app(state: AppState) -> Router {
         .route("/api/admin/staff", get(admin_search_staff))
         .route("/api/admin/staff/lookup", post(admin_lookup_staff))
         .route("/api/admin/swp/doc", post(admin_lookup_swp_doc))
+        .route("/api/admin/videos", get(admin_videos))
         .route(
             "/api/admin/work-areas",
             get(admin_work_areas)
@@ -1904,6 +1905,19 @@ async fn lookup_configured_staff(
 ) -> Result<Option<crate::models::Employee>, IntegrationError> {
     let api = configured_vision_api(state).await?;
     state.integrations.lookup_staff(&api, staff_id).await
+}
+
+async fn admin_videos(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<video::VideoListing>, ApiError> {
+    require_admin(&headers, &state.session_secret)?;
+    let base = state
+        .video_base
+        .read()
+        .unwrap_or_else(|err| err.into_inner())
+        .clone();
+    Ok(Json(video::list_videos(&base).await))
 }
 
 async fn stream_video(
