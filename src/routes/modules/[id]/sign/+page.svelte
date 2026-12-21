@@ -5,12 +5,11 @@
 		AlertTriangle,
 		ArrowLeft,
 		CheckCircle2,
-		Download,
 		Eraser,
 		Loader2,
 	} from "lucide-svelte";
-	import { ACKNOWLEDGMENT_TEXT, buildCertificate, certificateFilename } from "$lib/certificate";
-	import StatusBadge, { type StatusTone } from "$lib/components/StatusBadge.svelte";
+	import { ACKNOWLEDGMENT_TEXT, buildCertificate } from "$lib/certificate";
+	import StatusBadge from "$lib/components/StatusBadge.svelte";
 	import { api } from "$lib/http";
 	import { bytesToBase64, formatChoices, type CompletionResult, type Review } from "$lib/player";
 	import { loadStaff } from "$lib/staff";
@@ -20,8 +19,6 @@
 	let review = $state<Review | null>(null);
 	let error = $state("");
 	let result = $state<CompletionResult | null>(null);
-	let savedPdf = $state<Uint8Array | null>(null);
-	let certificateAt = $state<Date | null>(null);
 	let pending = $state(false);
 	let confirmed = $state(false);
 	let drew = $state(false);
@@ -51,12 +48,6 @@
 		if (!ctx) return;
 		ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 		applyStrokeStyle();
-	}
-
-	function syncTone(status: string): StatusTone {
-		if (status === "ok" || status === "synced") return "compliant";
-		if (status === "failed") return "critical";
-		return "pending";
 	}
 
 	onMount(async () => {
@@ -121,24 +112,6 @@
 		syncCanvasSize(true);
 	}
 
-	function triggerPdfDownload(pdf: Uint8Array, filename: string) {
-		const blob = new Blob([Uint8Array.from(pdf)], { type: "application/pdf" });
-		const url = URL.createObjectURL(blob);
-		const link = document.createElement("a");
-		link.href = url;
-		link.download = filename;
-		link.click();
-		URL.revokeObjectURL(url);
-	}
-
-	function downloadCertificate(pdf: Uint8Array, completedAt: Date) {
-		if (!review) return;
-		triggerPdfDownload(
-			pdf,
-			certificateFilename(review.staff_id, review.title, completedAt, review.doc_id),
-		);
-	}
-
 	async function submit(event: Event) {
 		event.preventDefault();
 		const staff = loadStaff();
@@ -163,10 +136,6 @@
 					pdf_base64: bytesToBase64(pdf),
 				}),
 			});
-			savedPdf = pdf;
-			const fromServer = new Date(result.completed_at);
-			certificateAt = Number.isNaN(fromServer.getTime()) ? submittedAt : fromServer;
-			downloadCertificate(pdf, certificateAt);
 		} catch (err) {
 			error = err instanceof Error ? err.message : "Could not save the completion record";
 		} finally {
@@ -239,52 +208,31 @@
 					<CheckCircle2 class="mt-0.5 h-6 w-6 shrink-0 text-compliant" strokeWidth={2} aria-hidden="true" />
 					<div class="min-w-0 flex-1 space-y-1">
 						<h1 class="font-display text-[22px] font-bold text-compliant">
-							Completion Record Saved
+							Training Module Complete
 						</h1>
 						<p dir="auto" class="text-[15px] leading-[1.55] text-ink [overflow-wrap:anywhere]">
-							<strong>{review.title}</strong> for <strong>{review.staff_name}</strong> (<span class="font-mono">{review.staff_id}</span>) is stored in Triple M Learning and your PDF certificate has downloaded.
+							Congratulations — your completion of <strong>{review.title}</strong> for <strong>{review.staff_name}</strong> (<span class="font-mono">{review.staff_id}</span>) has been recorded and filed.
 						</p>
 					</div>
-				</div>
-
-				<div class="mt-4 flex flex-wrap gap-2">
-					<StatusBadge
-						tone={syncTone(result.swp_status)}
-						label={`SWP: ${result.swp_status}`}
-					/>
-					<StatusBadge
-						tone={syncTone(result.filehold_status)}
-						label={`FileHold: ${result.filehold_status}`}
-					/>
 				</div>
 
 				{#if result.exceptions.length}
 					<div class="mt-4 flex items-start gap-2.5 rounded-lg border border-warning-border bg-warning-bg px-4 py-3 text-[13px] text-warning">
 						<AlertTriangle class="mt-0.5 h-4 w-4 shrink-0 text-warning-accent" strokeWidth={2} aria-hidden="true" />
 						<span>
-							An external write failed and an admin exception has been logged. Your local training record is safely kept.
+							An external sync step could not finish right now and has been flagged for WHS Admin. Your completion record is safely saved.
 						</span>
 					</div>
-				{:else if result.swp_status === "skipped" || result.filehold_status === "skipped"}
-					<p class="mt-4 text-[13px] text-ink-secondary">
-						SWP or FileHold is not configured in this environment, so that external sync step was skipped.
-					</p>
 				{/if}
+
+				<p class="mt-4 text-[13px] text-ink-secondary">
+					Need a copy of your certificate? Ask your supervisor or WHS Admin.
+				</p>
 
 				<div class="mt-5 flex flex-wrap gap-3">
 					<a href="/modules" class="btn btn-primary h-[44px] px-5 text-[14px]">
 						Back to Modules
 					</a>
-					{#if savedPdf}
-						<button
-							type="button"
-							onclick={() => savedPdf && certificateAt && downloadCertificate(savedPdf, certificateAt)}
-							class="btn btn-secondary h-[44px] px-4 text-[14px]"
-						>
-							<Download class="h-4 w-4" strokeWidth={2} aria-hidden="true" />
-							<span>Download PDF Again</span>
-						</button>
-					{/if}
 				</div>
 			</section>
 		</div>

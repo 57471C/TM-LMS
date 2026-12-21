@@ -93,6 +93,22 @@ pub struct CompletionRecord {
     pub filehold_id: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct AdminCompletionRow {
+    pub id: Uuid,
+    pub staff_id: String,
+    pub staff_name: String,
+    pub work_area: String,
+    pub module_id: Uuid,
+    pub doc_id: String,
+    pub module_title: String,
+    pub completed_at: DateTime<Utc>,
+    pub swp_status: String,
+    pub filehold_status: String,
+    pub filehold_id: Option<String>,
+    pub pdf_size_bytes: i32,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExceptionRow {
     pub id: Uuid,

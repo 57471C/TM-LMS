@@ -49,6 +49,12 @@ pub fn app(state: AppState) -> Router {
         .route("/api/admin/me", get(admin_me))
         .route("/api/admin/exceptions", get(list_exceptions))
         .route("/api/admin/exceptions/{id}/retry", post(retry_exception))
+        .route("/api/admin/completions", get(admin_completions))
+        .route("/api/admin/completions/{id}/pdf", get(admin_completion_pdf))
+        .route(
+            "/api/admin/completions/{id}/filehold",
+            post(admin_reupload_filehold),
+        )
         .route("/api/admin/modules", get(admin_modules).post(save_module))
         .route("/api/admin/modules/{id}", get(admin_module))
         .route("/api/admin/modules/{id}/visible", post(set_module_visible))
@@ -1195,6 +1201,142 @@ async fn list_exceptions(
     Ok(Json(state.db.list_exceptions().await?))
 }
 
+#[derive(Deserialize)]
+struct AdminCompletionsQuery {
+    q: Option<String>,
+    work_area: Option<String>,
+    module_id: Option<Uuid>,
+}
+
+async fn admin_completions(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<AdminCompletionsQuery>,
+) -> Result<Json<Vec<AdminCompletionRow>>, ApiError> {
+    require_admin(&headers, &state.session_secret)?;
+    let rows = state
+        .db
+        .admin_list_completions(
+            query.q.as_deref(),
+            query.work_area.as_deref(),
+            query.module_id,
+            200,
+        )
+        .await?;
+    Ok(Json(rows))
+}
+
+fn content_disposition_filename(filename: &str) -> String {
+    let cleaned: String = filename
+        .chars()
+        .filter(|ch| !ch.is_control() && *ch != '"' && *ch != '\\')
+        .collect();
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        "certificate.pdf".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+async fn admin_completion_pdf(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Result<Response, ApiError> {
+    require_admin(&headers, &state.session_secret)?;
+    let completion = state
+        .db
+        .get_completion(id)
+        .await?
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Completion record not found"))?;
+    let module_title = state
+        .db
+        .module_detail(completion.module_id)
+        .await?
+        .map(|(module, _)| module.title)
+        .unwrap_or_else(|| completion.doc_id.clone());
+    let raw_name = certificate_filename(
+        &completion.staff_id,
+        &module_title,
+        &completion.doc_id,
+        completion.completed_at,
+    );
+    let safe_name = content_disposition_filename(&raw_name);
+    let disposition = format!("attachment; filename=\"{safe_name}\"");
+    let mut response = Response::new(axum::body::Body::from(completion.pdf));
+    *response.status_mut() = StatusCode::OK;
+    let res_headers = response.headers_mut();
+    res_headers.insert(
+        header::CONTENT_TYPE,
+        header::HeaderValue::from_static("application/pdf"),
+    );
+    res_headers.insert(
+        header::CACHE_CONTROL,
+        header::HeaderValue::from_static("no-store"),
+    );
+    if let Ok(value) = header::HeaderValue::from_str(&disposition) {
+        res_headers.insert(header::CONTENT_DISPOSITION, value);
+    } else {
+        res_headers.insert(
+            header::CONTENT_DISPOSITION,
+            header::HeaderValue::from_static("attachment; filename=\"certificate.pdf\""),
+        );
+    }
+    Ok(response)
+}
+
+async fn admin_reupload_filehold(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Result<Json<Value>, ApiError> {
+    require_admin(&headers, &state.session_secret)?;
+    let completion = state
+        .db
+        .get_completion(id)
+        .await?
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Completion record not found"))?;
+    let module_title = state
+        .db
+        .module_detail(completion.module_id)
+        .await?
+        .map(|(module, _)| module.title)
+        .unwrap_or_else(|| completion.doc_id.clone());
+    let employee = state
+        .db
+        .get_employee(&completion.staff_id)
+        .await?
+        .unwrap_or_else(|| Employee {
+            staff_id: completion.staff_id.clone(),
+            name: String::new(),
+            work_area: String::new(),
+        });
+    match upload_certificate_to_filehold(
+        &state,
+        &employee,
+        &module_title,
+        &completion.doc_id,
+        completion.completed_at,
+        &completion.pdf,
+    )
+    .await
+    {
+        Ok(filehold_id) => {
+            state
+                .db
+                .set_filehold_status(completion.id, "ok", Some(&filehold_id))
+                .await?;
+            Ok(Json(json!({ "ok": true, "filehold_id": filehold_id })))
+        }
+        Err((IntegrationError::NotConfigured, _)) => Err(ApiError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "FileHold upload is paused or Vision API key is not configured",
+        )),
+        Err((err, _)) => Err(ApiError::new(StatusCode::BAD_GATEWAY, err.to_string())),
+    }
+}
+
 async fn retry_exception(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -1945,8 +2087,8 @@ mod tests {
     use uuid::Uuid;
 
     use super::{
-        certificate_filename, chosen_indices_from, clean_staff_id, normalize_indices,
-        normalize_staff_ids, normalize_work_areas,
+        certificate_filename, chosen_indices_from, clean_staff_id, content_disposition_filename,
+        normalize_indices, normalize_staff_ids, normalize_work_areas,
     };
 
     fn local_noon(year: i32, month: u32, day: u32) -> chrono::DateTime<Utc> {
@@ -2067,5 +2209,18 @@ mod tests {
             clean_staff_id(&"A".repeat(64)).ok().expect("expected ok").len(),
             64
         );
+    }
+
+    #[test]
+    fn content_disposition_filename_sanitizes_quotes_and_controls() {
+        assert_eq!(
+            content_disposition_filename("2662-Manual Handling-20261222.pdf"),
+            "2662-Manual Handling-20261222.pdf"
+        );
+        assert_eq!(
+            content_disposition_filename("bad\"name\\here\r\n.pdf"),
+            "badnamehere.pdf"
+        );
+        assert_eq!(content_disposition_filename("  \"\r\n "), "certificate.pdf");
     }
 }

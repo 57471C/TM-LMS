@@ -6,14 +6,18 @@
 		Check,
 		CheckCircle2,
 		ChevronDown,
+		Download,
+		FileCheck2,
 		LayoutGrid,
 		Loader2,
 		LogOut,
 		Plus,
 		RefreshCw,
 		Save,
+		Search,
 		Settings,
 		Trash2,
+		Upload,
 		Wrench,
 		X,
 	} from "lucide-svelte";
@@ -56,6 +60,20 @@
 		created_at: string;
 		resolved_at: string | null;
 	};
+	type CompletionRow = {
+		id: string;
+		staff_id: string;
+		staff_name: string;
+		work_area: string;
+		module_id: string;
+		doc_id: string;
+		module_title: string;
+		completed_at: string;
+		swp_status: string;
+		filehold_status: string;
+		filehold_id: string | null;
+		pdf_size_bytes: number;
+	};
 	type DraftQuestion = {
 		prompt: string;
 		choices: string[];
@@ -67,7 +85,7 @@
 		gate_seconds: number;
 		questions: DraftQuestion[];
 	};
-	type AdminTab = "modules" | "exceptions" | "settings" | "maintenance";
+	type AdminTab = "modules" | "records" | "exceptions" | "settings" | "maintenance";
 
 	let activeTab = $state<AdminTab>("modules");
 	let ready = $state(false);
@@ -87,6 +105,12 @@
 	let updateLog = $state("");
 	let countdown = $state(0);
 	let modules = $state<ModuleRow[]>([]);
+	let records = $state<CompletionRow[]>([]);
+	let loadingRecords = $state(false);
+	let recordQuery = $state("");
+	let recordWorkArea = $state("");
+	let recordModuleId = $state("");
+	let reuploadingId = $state<string | null>(null);
 	let exceptions = $state<ExceptionRow[]>([]);
 	let retryingId = $state<string | null>(null);
 	let togglingId = $state<string | null>(null);
@@ -137,11 +161,15 @@
 		modules.filter((item) => item.visible).length,
 	);
 	const tabTitle = $derived.by(() => {
+		if (activeTab === "records") return "Completion Records";
 		if (activeTab === "exceptions") return "External Sync Exceptions";
 		if (activeTab === "settings") return "Integrations & Storage";
 		if (activeTab === "maintenance") return "Maintenance & Updates";
 		return "Training Modules";
 	});
+	const hasRecordFilters = $derived(
+		Boolean(recordQuery.trim() || recordWorkArea || recordModuleId),
+	);
 	const totalDraftQuestions = $derived(
 		segments.reduce((sum, segment) => sum + segment.questions.length, 0),
 	);
@@ -463,6 +491,64 @@
 		}
 	}
 
+	function syncStatusTone(status: string): "compliant" | "critical" | "pending" {
+		if (status === "ok" || status === "synced") return "compliant";
+		if (status === "failed") return "critical";
+		return "pending";
+	}
+
+	async function loadRecords() {
+		loadingRecords = true;
+		try {
+			const params = new URLSearchParams();
+			if (recordQuery.trim()) params.set("q", recordQuery.trim());
+			if (recordWorkArea) params.set("work_area", recordWorkArea);
+			if (recordModuleId) params.set("module_id", recordModuleId);
+			const qs = params.toString();
+			records = await api<CompletionRow[]>(
+				`/api/admin/completions${qs ? `?${qs}` : ""}`,
+			);
+		} catch (err) {
+			error =
+				err instanceof Error ? err.message : "Could not load completion records";
+		} finally {
+			loadingRecords = false;
+		}
+	}
+
+	function clearRecordFilters() {
+		recordQuery = "";
+		recordWorkArea = "";
+		recordModuleId = "";
+		void loadRecords();
+	}
+
+	async function reuploadFilehold(item: CompletionRow) {
+		error = "";
+		reuploadingId = item.id;
+		try {
+			await api(`/api/admin/completions/${item.id}/filehold`, {
+				method: "POST",
+			});
+			toast.push({
+				title: "Sent to FileHold",
+				subtitle: `${item.staff_id} · ${item.module_title}`,
+				tone: "compliant",
+			});
+			await Promise.all([
+				loadRecords(),
+				api<ExceptionRow[]>("/api/admin/exceptions").then((rows) => {
+					exceptions = rows;
+				}),
+			]);
+		} catch (err) {
+			error =
+				err instanceof Error ? err.message : "Could not upload to FileHold";
+		} finally {
+			reuploadingId = null;
+		}
+	}
+
 	async function load() {
 		await api("/api/admin/me");
 		ready = true;
@@ -489,6 +575,7 @@
 		exceptions = await api<ExceptionRow[]>("/api/admin/exceptions");
 		availableWorkAreas = await api<string[]>("/api/admin/work-areas");
 		void loadVideos();
+		void loadRecords();
 	}
 
 	onMount(() => {
@@ -945,6 +1032,24 @@
 
 						<button
 							type="button"
+							onclick={() => (activeTab = "records")}
+							class={`btn w-full justify-between px-3 py-2 text-[14px] ${
+								activeTab === "records"
+									? "border border-navy-tint-border bg-navy-tint font-semibold text-navy shadow-[0_1px_2px_rgba(15,23,42,0.05)]"
+									: "border border-transparent font-medium text-ink-secondary hover:bg-surface-alt hover:text-ink"
+							}`}
+						>
+							<span class="flex items-center gap-2.5">
+								<FileCheck2 class="h-4 w-4 shrink-0" strokeWidth={2} aria-hidden="true" />
+								<span>Records</span>
+							</span>
+							<span class="rounded-full border border-border-subtle bg-surface-alt px-2 py-0.5 font-mono text-[11px] text-ink-muted tabular-nums">
+								{records.length}
+							</span>
+						</button>
+
+						<button
+							type="button"
 							onclick={() => (activeTab = "exceptions")}
 							class={`btn w-full justify-between px-3 py-2 text-[14px] ${
 								activeTab === "exceptions"
@@ -1057,6 +1162,17 @@
 					}`}
 				>
 					Modules ({modules.length})
+				</button>
+				<button
+					type="button"
+					onclick={() => (activeTab = "records")}
+					class={`btn h-[36px] px-3 text-[12px] whitespace-nowrap ${
+						activeTab === "records"
+							? "border border-navy-tint-border bg-navy-tint text-navy"
+							: "btn-secondary"
+					}`}
+				>
+					Records ({records.length})
 				</button>
 				<button
 					type="button"
@@ -1182,6 +1298,205 @@
 							</div>
 						</div>
 					{/if}
+				{:else if activeTab === "records"}
+					<div class="space-y-4">
+						<form
+							class="card-surface grid grid-cols-1 gap-3 border-border p-4 md:grid-cols-[1.4fr_1fr_1.2fr_auto]"
+							onsubmit={(event) => {
+								event.preventDefault();
+								void loadRecords();
+							}}
+						>
+							<div>
+								<label for="rec-q" class="mb-1 block text-[12px] font-semibold text-ink">
+									Search Staff or DocID
+								</label>
+								<div class="relative">
+									<Search
+										class="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-ink-muted"
+										strokeWidth={2}
+										aria-hidden="true"
+									/>
+									<input
+										id="rec-q"
+										type="text"
+										bind:value={recordQuery}
+										placeholder="StaffID, name, or DocID…"
+										class="field-input h-[40px] pl-9 text-[13px]"
+									/>
+								</div>
+							</div>
+
+							<div>
+								<label for="rec-area" class="mb-1 block text-[12px] font-semibold text-ink">
+									Work Area
+								</label>
+								<select
+									id="rec-area"
+									bind:value={recordWorkArea}
+									onchange={() => void loadRecords()}
+									class="field-input h-[40px] text-[13px]"
+								>
+									<option value="">All work areas</option>
+									{#each availableWorkAreas as area}
+										<option value={area}>{area}</option>
+									{/each}
+								</select>
+							</div>
+
+							<div>
+								<label for="rec-module" class="mb-1 block text-[12px] font-semibold text-ink">
+									Module
+								</label>
+								<select
+									id="rec-module"
+									bind:value={recordModuleId}
+									onchange={() => void loadRecords()}
+									class="field-input h-[40px] text-[13px]"
+								>
+									<option value="">All modules</option>
+									{#each modules as mod}
+										<option value={mod.id}>{mod.doc_id} · {mod.title}</option>
+									{/each}
+								</select>
+							</div>
+
+							<div class="flex items-end gap-2">
+								<button
+									type="submit"
+									disabled={loadingRecords}
+									class="btn btn-primary h-[40px] px-3.5 text-[12px]"
+								>
+									<RefreshCw
+										class={`h-3.5 w-3.5 ${loadingRecords ? "animate-spin" : ""}`}
+										strokeWidth={2}
+										aria-hidden="true"
+									/>
+									<span>{loadingRecords ? "Loading…" : "Filter"}</span>
+								</button>
+								{#if hasRecordFilters}
+									<button
+										type="button"
+										onclick={clearRecordFilters}
+										class="btn btn-secondary h-[40px] px-3 text-[12px]"
+									>
+										Clear
+									</button>
+								{/if}
+							</div>
+						</form>
+
+						{#if loadingRecords && records.length === 0}
+							<div class="card-surface flex items-center gap-2.5 border-border p-6 text-[13px] text-ink-secondary">
+								<Loader2 class="h-4 w-4 animate-spin text-navy" strokeWidth={2} aria-hidden="true" />
+								<span>Loading completion records…</span>
+							</div>
+						{:else if records.length === 0}
+							<div class="card-surface flex flex-wrap items-center justify-between gap-3 border-border p-6">
+								<div class="flex items-center gap-3">
+									<FileCheck2 class="h-6 w-6 shrink-0 text-ink-muted" strokeWidth={1.75} aria-hidden="true" />
+									<div>
+										<p class="font-display text-[16px] font-semibold text-ink">
+											No completion records found
+										</p>
+										<p class="mt-0.5 text-[13px] text-ink-secondary">
+											{hasRecordFilters
+												? "Try clearing or broadening your filters."
+												: "Completed modules and signed PDF certificates will appear here."}
+										</p>
+									</div>
+								</div>
+								{#if hasRecordFilters}
+									<button
+										type="button"
+										onclick={clearRecordFilters}
+										class="btn btn-secondary h-[36px] px-3 text-[12px]"
+									>
+										Clear Filters
+									</button>
+								{/if}
+							</div>
+						{:else}
+							<div class="overflow-hidden rounded-lg border border-border bg-surface">
+								<div class="overflow-x-auto">
+									<table class="w-full border-collapse text-left">
+										<thead>
+											<tr class="border-b border-border bg-surface-alt text-[12px] font-semibold text-ink-secondary">
+												<th class="px-4 py-2.5">Completed</th>
+												<th class="px-4 py-2.5">Staff</th>
+												<th class="px-4 py-2.5">Module</th>
+												<th class="px-4 py-2.5">SWP</th>
+												<th class="px-4 py-2.5">FileHold</th>
+												<th class="px-4 py-2.5 text-right">Actions</th>
+											</tr>
+										</thead>
+										<tbody class="divide-y divide-border-subtle text-[13px]">
+											{#each records as item, idx (item.id)}
+												<tr class={`${idx % 2 === 1 ? "bg-canvas" : "bg-surface"} hover:bg-navy-tint`}>
+													<td class="whitespace-nowrap px-4 py-2.5 text-[12px] text-ink-muted tabular-nums">
+														{formatShortWhen(item.completed_at)}
+													</td>
+													<td class="px-4 py-2.5">
+														<p class="font-medium text-ink">
+															{item.staff_name || item.staff_id}
+														</p>
+														<p class="font-mono text-[11px] text-ink-muted">
+															{item.staff_id}{#if item.work_area} · {item.work_area}{/if}
+														</p>
+													</td>
+													<td class="px-4 py-2.5">
+														<p class="font-medium text-ink">{item.module_title}</p>
+														<p class="font-mono text-[11px] text-navy">{item.doc_id}</p>
+													</td>
+													<td class="whitespace-nowrap px-4 py-2.5">
+														<StatusBadge
+															tone={syncStatusTone(item.swp_status)}
+															label={item.swp_status}
+														/>
+													</td>
+													<td class="whitespace-nowrap px-4 py-2.5">
+														<StatusBadge
+															tone={syncStatusTone(item.filehold_status)}
+															label={item.filehold_status}
+														/>
+													</td>
+													<td class="whitespace-nowrap px-4 py-2.5 text-right">
+														<div class="inline-flex items-center justify-end gap-1.5">
+															<a
+																href={`/api/admin/completions/${item.id}/pdf`}
+																download
+																title={`Download stored PDF (${formatBytes(item.pdf_size_bytes)})`}
+																class="btn btn-secondary h-[32px] px-2.5 text-[12px]"
+															>
+																<Download class="h-3.5 w-3.5" strokeWidth={2} aria-hidden="true" />
+																<span>PDF</span>
+															</a>
+															{#if item.filehold_status !== "ok"}
+																<button
+																	type="button"
+																	disabled={reuploadingId === item.id}
+																	onclick={() => void reuploadFilehold(item)}
+																	class="btn btn-primary h-[32px] px-2.5 text-[12px]"
+																>
+																	{#if reuploadingId === item.id}
+																		<Loader2 class="h-3.5 w-3.5 animate-spin" strokeWidth={2} aria-hidden="true" />
+																		<span>Sending…</span>
+																	{:else}
+																		<Upload class="h-3.5 w-3.5" strokeWidth={2} aria-hidden="true" />
+																		<span>Send to FileHold</span>
+																	{/if}
+																</button>
+															{/if}
+														</div>
+													</td>
+												</tr>
+											{/each}
+										</tbody>
+									</table>
+								</div>
+							</div>
+						{/if}
+					</div>
 				{:else if activeTab === "exceptions"}
 					{#if exceptions.length === 0}
 						<div class="card-surface flex items-center gap-3 border-border p-6">

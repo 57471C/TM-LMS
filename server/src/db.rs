@@ -646,6 +646,70 @@ impl Db {
         Ok(row.as_ref().map(completion_from))
     }
 
+    pub async fn admin_list_completions(
+        &self,
+        q: Option<&str>,
+        work_area: Option<&str>,
+        module_id: Option<Uuid>,
+        limit: i64,
+    ) -> anyhow::Result<Vec<AdminCompletionRow>> {
+        let client = self.pool.get().await?;
+        let pattern = q
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| format!("%{s}%"));
+        let area = work_area
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let rows = client
+            .query(
+                "SELECT c.id,
+                        c.staff_id,
+                        COALESCE(e.name, '') AS staff_name,
+                        COALESCE(e.work_area, '') AS work_area,
+                        c.module_id,
+                        c.doc_id,
+                        COALESCE(m.title, c.doc_id) AS module_title,
+                        c.completed_at,
+                        c.swp_status,
+                        c.filehold_status,
+                        c.filehold_id,
+                        octet_length(c.pdf)::int AS pdf_size_bytes
+                 FROM completions c
+                 LEFT JOIN employees e ON LOWER(e.staff_id) = LOWER(c.staff_id)
+                 LEFT JOIN modules m ON m.id = c.module_id
+                 WHERE ($1::text IS NULL
+                        OR c.staff_id ILIKE $1
+                        OR COALESCE(e.name, '') ILIKE $1
+                        OR c.doc_id ILIKE $1
+                        OR COALESCE(m.title, '') ILIKE $1)
+                   AND ($2::text IS NULL OR LOWER(COALESCE(e.work_area, '')) = LOWER($2))
+                   AND ($3::uuid IS NULL OR c.module_id = $3)
+                 ORDER BY c.completed_at DESC
+                 LIMIT $4",
+                &[&pattern, &area, &module_id, &limit],
+            )
+            .await?;
+        Ok(rows
+            .into_iter()
+            .map(|row| AdminCompletionRow {
+                id: row.get("id"),
+                staff_id: row.get("staff_id"),
+                staff_name: row.get("staff_name"),
+                work_area: row.get("work_area"),
+                module_id: row.get("module_id"),
+                doc_id: row.get("doc_id"),
+                module_title: row.get("module_title"),
+                completed_at: row.get("completed_at"),
+                swp_status: row.get("swp_status"),
+                filehold_status: row.get("filehold_status"),
+                filehold_id: row.get("filehold_id"),
+                pdf_size_bytes: row.get("pdf_size_bytes"),
+            })
+            .collect())
+    }
+
     pub async fn get_setting(&self, key: &str) -> anyhow::Result<Option<String>> {
         let client = self.pool.get().await?;
         let row = client
