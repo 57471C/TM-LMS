@@ -833,6 +833,8 @@ fn module_list_item(row: Row) -> ModuleListItem {
         last_completed_at: row.get("last_completed_at"),
         in_progress: has_progress && segment_count > 0 && resolved < segment_count,
         position_seconds: row.get("position_seconds"),
+        completed_segments: resolved.min(segment_count),
+        segment_count,
     }
 }
 

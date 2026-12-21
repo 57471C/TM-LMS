@@ -30,13 +30,84 @@ const C = {
 	warning: rgb(146 / 255, 64 / 255, 14 / 255),
 };
 
+const WIN_ANSI_EXTRA = new Set([
+	"\u20AC", // €
+	"\u201A", // ‚
+	"\u0192", // ƒ
+	"\u201E", // „
+	"\u2026", // …
+	"\u2020", // †
+	"\u2021", // ‡
+	"\u02C6", // ˆ
+	"\u2030", // ‰
+	"\u0160", // Š
+	"\u2039", // ‹
+	"\u0152", // Œ
+	"\u017D", // Ž
+	"\u2018", // ‘
+	"\u2019", // ’
+	"\u201C", // “
+	"\u201D", // ”
+	"\u2022", // •
+	"\u2013", // –
+	"\u2014", // —
+	"\u02DC", // ˜
+	"\u2122", // ™
+	"\u0161", // š
+	"\u203A", // ›
+	"\u0153", // œ
+	"\u017E", // ž
+	"\u0178", // Ÿ
+]);
+
+const LATIN_FALLBACK_MAP: Record<string, string> = {
+	"\u0110": "D", // Đ
+	"\u0111": "d", // đ
+	"\u0141": "L", // Ł
+	"\u0142": "l", // ł
+	"\u0126": "H", // Ħ
+	"\u0127": "h", // ħ
+	"\u0166": "T", // Ŧ
+	"\u0167": "t", // ŧ
+	"\u0131": "i", // ı
+};
+
+function isWinAnsiChar(ch: string): boolean {
+	const code = ch.charCodeAt(0);
+	if (ch.length !== 1) return false;
+	if (code === 0x09 || code === 0x0a || code === 0x0d) return true;
+	if (code >= 0x20 && code <= 0x7e) return true;
+	if (code >= 0xa0 && code <= 0xff) return true;
+	return WIN_ANSI_EXTRA.has(ch);
+}
+
 function pdfSafe(text: string): string {
-	return text
+	const normalized = text
 		.replace(/[\u2018\u2019]/g, "'")
 		.replace(/[\u201C\u201D]/g, '"')
 		.replace(/[\u2013\u2014]/g, "-")
 		.replace(/\u2026/g, "...")
-		.replace(/[^\t\n\r\x20-\x7E\u00B7]/g, "?");
+		.replace(/[\u200D\uFE0E\uFE0F]/g, "")
+		.replace(/\p{Extended_Pictographic}/gu, "");
+	let out = "";
+	for (const ch of normalized) {
+		if (isWinAnsiChar(ch)) {
+			out += ch;
+			continue;
+		}
+		const mapped = LATIN_FALLBACK_MAP[ch];
+		if (mapped) {
+			out += mapped;
+			continue;
+		}
+		const stripped = ch.normalize("NFD").replace(/\p{M}/gu, "");
+		if (stripped.length > 0 && [...stripped].every((c) => isWinAnsiChar(c))) {
+			out += stripped;
+			continue;
+		}
+		out += "?";
+	}
+	return out.replace(/ {2,}/g, " ");
 }
 
 const ILLEGAL_FILENAME = /[\\/:*?"<>|]/g;
@@ -223,7 +294,9 @@ export async function buildCertificate(
 	).length;
 	const allQuestions = review.segments.flatMap((s) => s.questions);
 	const totalQuestions = allQuestions.length;
-	const correctQuestions = allQuestions.filter((q) => isQuestionCorrect(q)).length;
+	const correctQuestions = allQuestions.filter((q) =>
+		isQuestionCorrect(q),
+	).length;
 	const scorePct =
 		totalQuestions > 0
 			? Math.round((correctQuestions / totalQuestions) * 100)
@@ -384,7 +457,9 @@ export async function buildCertificate(
 		thickness: 0.75,
 		color: C.rule,
 	});
-	const signerLabel = pdfSafe(`${review.staff_name} \u00B7 StaffID ${review.staff_id}`);
+	const signerLabel = pdfSafe(
+		`${review.staff_name} \u00B7 StaffID ${review.staff_id}`,
+	);
 	const signerLines = wrap(signerLabel, bold, 8.5, sigLeftW);
 	let sigTextY = sigLineY - 12;
 	for (const line of signerLines) {
@@ -538,7 +613,9 @@ export async function buildCertificate(
 			measuredList.totalH < availableListH
 				? Math.min(
 						6,
-						Math.floor((availableListH - measuredList.totalH) / totalCheckpoints),
+						Math.floor(
+							(availableListH - measuredList.totalH) / totalCheckpoints,
+						),
 					)
 				: 0;
 		for (const item of measuredList.items) {
@@ -690,9 +767,7 @@ export async function buildCertificate(
 		drawColFooter(signDateX, signDateW, "Date & Time Signed");
 	}
 
-	function renderAnnexHeader(
-		p: PDFPage | null,
-	): number {
+	function renderAnnexHeader(p: PDFPage | null): number {
 		let y = 788;
 		const eyebrow = "ASSESSMENT Q&A ANNEX";
 		const rightMeta = pdfSafe(`${review.doc_id} \u00B7 ${whenStr}`);
@@ -818,7 +893,10 @@ export async function buildCertificate(
 			});
 			if (annex.page) {
 				const statusLabel = isPassed ? "Pass" : "Not Passed";
-				const statusW = bold.widthOfTextAtSize(statusLabel, preset.subSize - 0.5);
+				const statusW = bold.widthOfTextAtSize(
+					statusLabel,
+					preset.subSize - 0.5,
+				);
 				annex.page.drawText(statusLabel, {
 					x: MARGIN_X + CONTENT_W - statusW,
 					y: firstHdrBaselineY,
@@ -874,10 +952,7 @@ export async function buildCertificate(
 					preset.promptSize,
 					CONTENT_W - 16,
 				);
-				const chosen = formatChoices(
-					question.choices,
-					question.chosen_indices,
-				);
+				const chosen = formatChoices(question.choices, question.chosen_indices);
 				const correct = formatChoices(
 					question.choices,
 					question.correct_indices,
@@ -1032,12 +1107,7 @@ function measureQuestion(
 	);
 	const keyedLines = right
 		? []
-		: wrap(
-				`Keyed answer: ${correct}`,
-				bold,
-				preset.answerSize,
-				CONTENT_W - 16,
-			);
+		: wrap(`Keyed answer: ${correct}`, bold, preset.answerSize, CONTENT_W - 16);
 	return (
 		promptLines.length * preset.promptLead +
 		answerLines.length * preset.answerLead +

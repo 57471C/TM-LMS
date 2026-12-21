@@ -4,20 +4,28 @@
 	import BrandLockup from "$lib/components/BrandLockup.svelte";
 	import StatusBadge from "$lib/components/StatusBadge.svelte";
 	import { api } from "$lib/http";
+	import { formatCount } from "$lib/player";
 	import { clearStaff, loadStaff, saveStaff, type StaffSession } from "$lib/staff";
 
 	type Completion = { doc_id: string; title: string; completed_at: string };
 	type ValidateResponse = StaffSession & { completions: Completion[] };
 
+	const PAGE_SIZE = 25;
+
 	let staffId = $state("");
 	let staff = $state<StaffSession | null>(null);
 	let completions = $state<Completion[]>([]);
+	let pageIndex = $state(0);
 	let error = $state("");
 	let pending = $state(false);
 	let refreshing = $state(false);
 	let request = 0;
 
 	const lastCompleted = $derived(completions[0]?.completed_at ?? null);
+	const totalPages = $derived(Math.max(1, Math.ceil(completions.length / PAGE_SIZE)));
+	const visibleCompletions = $derived(
+		completions.slice(pageIndex * PAGE_SIZE, (pageIndex + 1) * PAGE_SIZE),
+	);
 
 	async function loadHistory(id: string) {
 		const token = ++request;
@@ -28,6 +36,7 @@
 		if (token !== request) return;
 		staff = { staff_id: result.staff_id, name: result.name, work_area: result.work_area };
 		completions = result.completions;
+		pageIndex = 0;
 		saveStaff(staff);
 	}
 
@@ -65,6 +74,7 @@
 		clearStaff();
 		staff = null;
 		completions = [];
+		pageIndex = 0;
 		staffId = "";
 		error = "";
 	}
@@ -90,25 +100,28 @@
 		<!-- Featured Staff Identity Card (3px solid #042464 top rule) -->
 		<section class="card-surface border-t-[3px] border-t-navy p-5 sm:p-6 shadow-[0_1px_2px_rgba(15,23,42,0.05)]">
 			<div class="flex flex-wrap items-start justify-between gap-4">
-				<div>
-					<p class="font-mono text-[12px] font-medium text-navy-light tabular-nums">
+				<div class="min-w-0 flex-1">
+					<p class="font-mono text-[12px] font-medium text-navy-light tabular-nums [overflow-wrap:anywhere]">
 						STAFFID {staff.staff_id}
 					</p>
-					<h2 class="mt-0.5 font-display text-[28px] font-bold leading-[1.2] tracking-[-0.02em] text-ink">
+					<h2
+						dir="auto"
+						class="mt-0.5 font-display text-[28px] font-bold leading-[1.2] tracking-[-0.02em] text-ink [overflow-wrap:anywhere]"
+					>
 						{staff.name}
 					</h2>
-					<p class="mt-1 text-[14px] text-ink-secondary">
-						{staff.work_area || "All work areas"} · Triple M WHS Training
+					<p class="mt-1 text-[14px] text-ink-secondary [overflow-wrap:anywhere]">
+						<span dir="auto">{staff.work_area || "All work areas"}</span> · Triple M WHS Training
 					</p>
 				</div>
 
 				<div class="flex flex-wrap items-center gap-2.5">
 					<a href="/modules" class="btn btn-primary h-[44px] px-4 text-[14px]">
 						<span>View Modules</span>
-						<ArrowRight class="h-4 w-4" strokeWidth={2} aria-hidden="true" />
+						<ArrowRight class="h-4 w-4 shrink-0" strokeWidth={2} aria-hidden="true" />
 					</a>
 					<button type="button" onclick={reset} class="btn btn-secondary h-[44px] px-4 text-[14px]">
-						<LogOut class="h-4 w-4" strokeWidth={2} aria-hidden="true" />
+						<LogOut class="h-4 w-4 shrink-0" strokeWidth={2} aria-hidden="true" />
 						<span>Switch StaffID</span>
 					</button>
 				</div>
@@ -116,23 +129,26 @@
 
 			<!-- 3-Column Real Summary Strip -->
 			<div class="mt-5 grid grid-cols-1 gap-3 border-t border-border-subtle pt-5 sm:grid-cols-3 sm:gap-4">
-				<div class="rounded-lg border border-border-subtle bg-canvas p-3.5">
+				<div class="min-w-0 rounded-lg border border-border-subtle bg-canvas p-3.5">
 					<p class="text-[11px] font-semibold uppercase tracking-[0.06em] text-ink-muted">
 						Work Area
 					</p>
-					<p class="mt-1 font-display text-[18px] font-bold text-ink">
+					<p
+						dir="auto"
+						class="mt-1 font-display text-[18px] font-bold leading-[1.25] text-ink [overflow-wrap:anywhere]"
+					>
 						{staff.work_area || "All Areas"}
 					</p>
 				</div>
-				<div class="rounded-lg border border-border-subtle bg-canvas p-3.5">
+				<div class="min-w-0 rounded-lg border border-border-subtle bg-canvas p-3.5">
 					<p class="text-[11px] font-semibold uppercase tracking-[0.06em] text-ink-muted">
 						Completed Modules
 					</p>
 					<p class="mt-0.5 font-display text-[24px] font-bold text-compliant tabular-nums">
-						{completions.length}
+						{formatCount(completions.length)}
 					</p>
 				</div>
-				<div class="rounded-lg border border-border-subtle bg-canvas p-3.5">
+				<div class="min-w-0 rounded-lg border border-border-subtle bg-canvas p-3.5">
 					<p class="text-[11px] font-semibold uppercase tracking-[0.06em] text-ink-muted">
 						Last Completed
 					</p>
@@ -183,11 +199,16 @@
 				</div>
 			{:else}
 				<ul class="mt-3 divide-y divide-border-subtle">
-					{#each completions as item}
-						<li class="flex flex-wrap items-center justify-between gap-3 py-3">
-							<div class="min-w-0">
-								<p class="text-[15px] font-semibold text-ink">{item.title}</p>
-								<p class="mt-0.5 font-mono text-[12px] text-ink-muted tabular-nums">
+					{#each visibleCompletions as item}
+						<li class="flex flex-wrap items-start justify-between gap-3 py-3">
+							<div class="min-w-0 flex-1">
+								<p
+									dir="auto"
+									class="text-[15px] font-semibold leading-[1.35] text-ink [overflow-wrap:anywhere]"
+								>
+									{item.title}
+								</p>
+								<p class="mt-0.5 font-mono text-[12px] text-ink-muted tabular-nums [overflow-wrap:anywhere]">
 									{item.doc_id} · {formatWhen(item.completed_at)}
 								</p>
 							</div>
@@ -195,6 +216,33 @@
 						</li>
 					{/each}
 				</ul>
+				{#if completions.length > PAGE_SIZE}
+					<div class="mt-2 flex flex-wrap items-center justify-between gap-3 border-t border-border-subtle pt-4">
+						<p class="text-[13px] text-ink-secondary tabular-nums">
+							Showing {formatCount(pageIndex * PAGE_SIZE + 1)}–{formatCount(
+								Math.min((pageIndex + 1) * PAGE_SIZE, completions.length),
+							)} of {formatCount(completions.length)}
+						</p>
+						<div class="flex items-center gap-2">
+							<button
+								type="button"
+								onclick={() => (pageIndex = Math.max(0, pageIndex - 1))}
+								disabled={pageIndex === 0}
+								class="btn btn-secondary h-[44px] px-4 text-[14px]"
+							>
+								Previous
+							</button>
+							<button
+								type="button"
+								onclick={() => (pageIndex = Math.min(totalPages - 1, pageIndex + 1))}
+								disabled={pageIndex >= totalPages - 1}
+								class="btn btn-secondary h-[44px] px-4 text-[14px]"
+							>
+								Next
+							</button>
+						</div>
+					</div>
+				{/if}
 			{/if}
 		</section>
 	</div>
@@ -228,6 +276,7 @@
 						<input
 							id="staff-id"
 							type="text"
+							maxlength={64}
 							autocomplete="off"
 							bind:value={staffId}
 							aria-invalid={error ? "true" : undefined}

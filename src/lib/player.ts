@@ -68,7 +68,9 @@ export function formatChoices(
 ): string {
 	const labels = normalizeIndices(indices)
 		.map((idx) => choices[idx])
-		.filter((text): text is string => typeof text === "string" && text.length > 0);
+		.filter(
+			(text): text is string => typeof text === "string" && text.length > 0,
+		);
 	return labels.length > 0 ? labels.join("; ") : emptyLabel;
 }
 
@@ -96,11 +98,22 @@ export type CompletionResult = {
 	exceptions: { id: string; kind: string; message: string }[];
 };
 
+const COUNT_FMT = new Intl.NumberFormat("en-AU");
+
+export function formatCount(value: number): string {
+	if (!Number.isFinite(value)) return "0";
+	return COUNT_FMT.format(value);
+}
+
 export function formatTime(seconds: number): string {
 	if (!Number.isFinite(seconds) || seconds < 0) return "0:00";
 	const whole = Math.floor(seconds);
-	const minutes = Math.floor(whole / 60);
+	const hours = Math.floor(whole / 3600);
+	const minutes = Math.floor((whole % 3600) / 60);
 	const remain = whole % 60;
+	if (hours > 0) {
+		return `${hours}:${minutes.toString().padStart(2, "0")}:${remain.toString().padStart(2, "0")}`;
+	}
 	return `${minutes}:${remain.toString().padStart(2, "0")}`;
 }
 

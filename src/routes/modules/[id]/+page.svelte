@@ -299,20 +299,27 @@
 
 <!-- Sticky 56px Minimal Lesson Header -->
 <header class="sticky top-0 z-20 border-b border-border-subtle bg-surface">
-	<div class="mx-auto flex h-[56px] max-w-4xl items-center justify-between gap-3 px-4">
+	<div class="mx-auto flex min-h-[56px] max-w-4xl flex-wrap items-center justify-between gap-x-3 gap-y-2 px-4 py-2">
 		<a href="/modules" class="btn btn-secondary h-[38px] shrink-0 px-3 text-[13px]">
-			<ArrowLeft class="h-4 w-4" strokeWidth={2} aria-hidden="true" />
+			<ArrowLeft class="h-4 w-4 shrink-0" strokeWidth={2} aria-hidden="true" />
 			<span>Modules</span>
 		</a>
 
 		{#if play}
-			<div class="min-w-0 text-center">
-				<p class="truncate font-mono text-[11px] text-ink-muted">{play.doc_id}</p>
-				<p class="truncate font-display text-[14px] font-semibold text-ink">{play.title}</p>
+			<div class="min-w-0 flex-1 text-center">
+				<p class="font-mono text-[11px] text-ink-muted [overflow-wrap:anywhere]">{play.doc_id}</p>
+				<p
+					dir="auto"
+					class="font-display text-[14px] font-semibold leading-[1.3] text-ink [overflow-wrap:anywhere]"
+				>
+					{play.title}
+				</p>
 			</div>
 
 			<span class="shrink-0 rounded-full border border-navy-tint-border bg-navy-tint px-3 py-1 font-mono text-[12px] font-semibold text-navy tabular-nums">
-				{#if gatesDone}
+				{#if totalCheckpoints === 0}
+					No Checkpoints
+				{:else if gatesDone}
 					All {totalCheckpoints} Done
 				{:else}
 					Checkpoint {Math.min(completedCheckpoints + 1, totalCheckpoints)} of {totalCheckpoints}
@@ -481,12 +488,15 @@
 						void submitQuiz();
 					}}
 				>
-					<div class="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle pb-3">
-						<div>
+					<div class="flex flex-wrap items-start justify-between gap-2 border-b border-border-subtle pb-3">
+						<div class="min-w-0 flex-1">
 							<p class="text-[11px] font-semibold uppercase tracking-[0.06em] text-navy-light">
 								Checkpoint {active.position + 1} of {totalCheckpoints}
 							</p>
-							<h2 class="mt-0.5 font-display text-[18px] font-bold text-ink">
+							<h2
+								dir="auto"
+								class="mt-0.5 font-display text-[18px] font-bold leading-[1.3] text-ink [overflow-wrap:anywhere]"
+							>
 								{active.title}
 							</h2>
 						</div>
@@ -498,9 +508,12 @@
 						{@const isMulti = expected > 1}
 						{@const chosen = picks[question.id] ?? []}
 						{@const qError = questionErrors[question.id]}
-						<fieldset class="space-y-3">
+						<fieldset class="min-w-0 space-y-3">
 							<div class="flex flex-wrap items-baseline justify-between gap-2">
-								<legend class="font-display text-[16px] font-semibold leading-[1.45] text-ink">
+								<legend
+									dir="auto"
+									class="min-w-0 font-display text-[16px] font-semibold leading-[1.45] text-ink [overflow-wrap:anywhere]"
+								>
 									{qIndex + 1}. {question.prompt}
 								</legend>
 								{#if isMulti}
@@ -521,7 +534,7 @@
 								{#each question.choices as choice, index}
 									{@const selected = chosen.includes(index)}
 									<label
-										class={`quiz-choice flex min-h-[52px] cursor-pointer items-center gap-3.5 rounded-lg border-2 px-4 py-3 transition-[background-color,border-color,transform] duration-150 ease-[var(--ease-out)] active:scale-[0.99] focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-navy ${
+										class={`quiz-choice flex min-h-[52px] min-w-0 cursor-pointer items-start gap-3.5 rounded-lg border-2 px-4 py-3 transition-[background-color,border-color,transform] duration-150 ease-[var(--ease-out)] active:scale-[0.99] focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-navy ${
 											selected
 												? "quiz-choice-selected border-navy bg-navy-tint text-navy"
 												: "border-border bg-surface text-ink"
@@ -540,7 +553,7 @@
 										{#if isMulti}
 											<span
 												aria-hidden="true"
-												class={`flex h-5 w-5 shrink-0 items-center justify-center rounded-[5px] border-2 transition-[background-color,border-color] duration-150 ease-[var(--ease-out)] ${
+												class={`mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-[5px] border-2 transition-[background-color,border-color] duration-150 ease-[var(--ease-out)] ${
 													selected
 														? "border-navy bg-navy"
 														: "border-border bg-surface"
@@ -556,7 +569,7 @@
 										{:else}
 											<span
 												aria-hidden="true"
-												class={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full border-2 transition-colors duration-150 ease-[var(--ease-out)] ${
+												class={`mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full border-2 transition-colors duration-150 ease-[var(--ease-out)] ${
 													selected ? "border-navy bg-white" : "border-border bg-surface"
 												}`}
 											>
@@ -567,7 +580,10 @@
 												></span>
 											</span>
 										{/if}
-										<span class={`text-[16px] leading-[1.45] ${selected ? "font-medium" : ""}`}>
+										<span
+											dir="auto"
+											class={`min-w-0 flex-1 text-[16px] leading-[1.45] [overflow-wrap:anywhere] ${selected ? "font-medium" : ""}`}
+										>
 											{choice}
 										</span>
 									</label>
@@ -615,20 +631,29 @@
 			<!-- Segment Progress List -->
 			<section class="card-surface p-5 space-y-3">
 				<h2 class="font-display text-[16px] font-semibold text-ink">Module Checkpoints</h2>
-				<ol class="divide-y divide-border-subtle">
-					{#each play.segments as segment}
-						{@const status = segmentStatus(segment.position)}
-						<li class="flex flex-wrap items-center justify-between gap-3 py-3">
-							<div class="min-w-0">
-								<p class="text-[15px] font-medium text-ink">{segment.title}</p>
-								<p class="mt-0.5 font-mono text-[12px] text-ink-muted tabular-nums">
-									{formatTime(segment.start_seconds)} – {formatTime(segment.gate_seconds)}
-								</p>
-							</div>
-							<StatusBadge tone={status.tone} label={status.label} />
-						</li>
-					{/each}
-				</ol>
+				{#if play.segments.length === 0}
+					<p class="text-[14px] text-ink-secondary">No checkpoints configured for this module.</p>
+				{:else}
+					<ol class="divide-y divide-border-subtle">
+						{#each play.segments as segment}
+							{@const status = segmentStatus(segment.position)}
+							<li class="flex flex-wrap items-start justify-between gap-3 py-3">
+								<div class="min-w-0 flex-1">
+									<p
+										dir="auto"
+										class="text-[15px] font-medium leading-[1.35] text-ink [overflow-wrap:anywhere]"
+									>
+										{segment.title}
+									</p>
+									<p class="mt-0.5 font-mono text-[12px] text-ink-muted tabular-nums">
+										{formatTime(segment.start_seconds)} – {formatTime(segment.gate_seconds)}
+									</p>
+								</div>
+								<StatusBadge tone={status.tone} label={status.label} />
+							</li>
+						{/each}
+					</ol>
+				{/if}
 
 				<div class="flex flex-wrap items-center gap-3 border-t border-border-subtle pt-4">
 					{#if gatesDone}

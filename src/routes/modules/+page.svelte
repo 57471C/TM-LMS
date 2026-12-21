@@ -3,7 +3,7 @@
 	import { BookOpen, RefreshCw } from "lucide-svelte";
 	import StatusBadge from "$lib/components/StatusBadge.svelte";
 	import { api } from "$lib/http";
-	import { formatTime } from "$lib/player";
+	import { formatCount, formatTime } from "$lib/player";
 	import { loadStaff, type StaffSession } from "$lib/staff";
 
 	type ModuleItem = {
@@ -14,6 +14,8 @@
 		last_completed_at: string | null;
 		in_progress: boolean;
 		position_seconds: number;
+		completed_segments?: number;
+		segment_count?: number;
 	};
 	type ModuleList = {
 		staff_id: string;
@@ -22,14 +24,22 @@
 		modules: ModuleItem[];
 	};
 
+	const PAGE_SIZE = 24;
+
 	let staff = $state<StaffSession | null>(null);
 	let data = $state<ModuleList | null>(null);
 	let filter = $state("");
+	let pageIndex = $state(0);
 	let loading = $state(true);
 	let error = $state("");
 
+	const allModules = $derived(data?.modules ?? []);
+	const totalPages = $derived(Math.max(1, Math.ceil(allModules.length / PAGE_SIZE)));
+	const visibleModules = $derived(
+		allModules.slice(pageIndex * PAGE_SIZE, (pageIndex + 1) * PAGE_SIZE),
+	);
 	const counts = $derived.by(() => {
-		const list = data?.modules ?? [];
+		const list = allModules;
 		return {
 			total: list.length,
 			inProgress: list.filter((m) => m.in_progress).length,
@@ -37,10 +47,23 @@
 		};
 	});
 
+	function progressPercent(item: ModuleItem): number {
+		if (!item.in_progress && item.last_completed_at) return 100;
+		if (!item.in_progress) return 0;
+		if (item.segment_count && item.segment_count > 0) {
+			return Math.max(
+				8,
+				Math.min(95, Math.round(((item.completed_segments ?? 0) / item.segment_count) * 100)),
+			);
+		}
+		return 15;
+	}
+
 	async function load(area = filter) {
 		if (!staff) return;
 		loading = true;
 		error = "";
+		pageIndex = 0;
 		try {
 			const query = new URLSearchParams({ staff_id: staff.staff_id });
 			if (area) query.set("work_area", area);
@@ -73,36 +96,36 @@
 {#if staff}
 	<div class="space-y-5">
 		<!-- 3-Column Summary Strip -->
-		<div class="grid grid-cols-3 gap-3 sm:gap-4">
-			<div class="card-surface p-3.5 sm:p-4">
+		<div class="grid grid-cols-1 gap-3 sm:grid-cols-3 sm:gap-4">
+			<div class="card-surface min-w-0 p-3.5 sm:p-4">
 				<p class="text-[11px] font-semibold uppercase tracking-[0.06em] text-ink-muted">
 					Available
 				</p>
 				<p class="mt-0.5 font-display text-[24px] font-bold text-ink tabular-nums">
-					{counts.total}
+					{formatCount(counts.total)}
 				</p>
 			</div>
-			<div class="card-surface p-3.5 sm:p-4">
+			<div class="card-surface min-w-0 p-3.5 sm:p-4">
 				<p class="text-[11px] font-semibold uppercase tracking-[0.06em] text-ink-muted">
 					In Progress
 				</p>
 				<p class="mt-0.5 font-display text-[24px] font-bold text-info tabular-nums">
-					{counts.inProgress}
+					{formatCount(counts.inProgress)}
 				</p>
 			</div>
-			<div class="card-surface p-3.5 sm:p-4">
+			<div class="card-surface min-w-0 p-3.5 sm:p-4">
 				<p class="text-[11px] font-semibold uppercase tracking-[0.06em] text-ink-muted">
 					Completed
 				</p>
 				<p class="mt-0.5 font-display text-[24px] font-bold text-compliant tabular-nums">
-					{counts.completed}
+					{formatCount(counts.completed)}
 				</p>
 			</div>
 		</div>
 
 		<!-- Filter Row -->
 		<div class="flex flex-wrap items-end justify-between gap-3">
-			<div class="w-full sm:w-72">
+			<div class="w-full sm:max-w-md">
 				<label
 					for="area"
 					class="mb-1.5 block text-[12px] font-semibold tracking-[0.02em] text-ink"
@@ -186,10 +209,11 @@
 			</div>
 		{:else}
 			<ul class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-				{#each data?.modules ?? [] as item}
-					<li class="card-surface flex flex-col justify-between gap-4 p-4 sm:p-5 shadow-[0_1px_2px_rgba(15,23,42,0.05)]">
-						<div class="space-y-2.5">
-							<div class="flex items-center justify-between gap-2">
+				{#each visibleModules as item}
+					{@const pct = progressPercent(item)}
+					<li class="card-surface flex min-w-0 flex-col justify-between gap-4 p-4 sm:p-5 shadow-[0_1px_2px_rgba(15,23,42,0.05)]">
+						<div class="min-w-0 space-y-2.5">
+							<div class="flex flex-wrap items-start justify-between gap-2">
 								{#if item.in_progress}
 									<StatusBadge tone="info" label="In Progress" />
 								{:else if item.last_completed_at}
@@ -197,17 +221,21 @@
 								{:else}
 									<StatusBadge tone="pending" label="Not Started" />
 								{/if}
-								<span class="font-mono text-[12px] text-ink-muted tabular-nums">
+								<span class="min-w-0 font-mono text-[12px] text-ink-muted tabular-nums [overflow-wrap:anywhere]">
 									{item.doc_id}
 								</span>
 							</div>
 
-							<h2 class="line-clamp-2 font-display text-[16px] font-semibold leading-[1.35] tracking-[-0.01em] text-ink">
+							<h2
+								dir="auto"
+								class="font-display text-[16px] font-semibold leading-[1.35] tracking-[-0.01em] text-ink whitespace-pre-line [overflow-wrap:anywhere]"
+							>
 								{item.title}
 							</h2>
 
 							<p
-								class="text-[13px] text-ink-muted tabular-nums"
+								dir="auto"
+								class="text-[13px] text-ink-muted tabular-nums [overflow-wrap:anywhere]"
 								title={item.work_areas.length > 0 ? item.work_areas.join(", ") : "All areas"}
 							>
 								{#if item.work_areas.length === 0}
@@ -228,7 +256,10 @@
 						<div class="space-y-3">
 							<div class="h-1.5 w-full overflow-hidden rounded-full bg-border-subtle">
 								{#if item.in_progress}
-									<div class="h-full w-1/2 rounded-full bg-info-accent"></div>
+									<div
+										class="h-full rounded-full bg-info-accent"
+										style={`width: ${pct}%`}
+									></div>
 								{:else if item.last_completed_at}
 									<div class="h-full w-full rounded-full bg-compliant"></div>
 								{/if}
@@ -252,6 +283,33 @@
 					</li>
 				{/each}
 			</ul>
+			{#if allModules.length > PAGE_SIZE}
+				<div class="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border-subtle bg-surface px-4 py-3">
+					<p class="text-[13px] text-ink-secondary tabular-nums">
+						Showing {formatCount(pageIndex * PAGE_SIZE + 1)}–{formatCount(
+							Math.min((pageIndex + 1) * PAGE_SIZE, allModules.length),
+						)} of {formatCount(allModules.length)}
+					</p>
+					<div class="flex items-center gap-2">
+						<button
+							type="button"
+							onclick={() => (pageIndex = Math.max(0, pageIndex - 1))}
+							disabled={pageIndex === 0}
+							class="btn btn-secondary h-[44px] px-4 text-[14px]"
+						>
+							Previous
+						</button>
+						<button
+							type="button"
+							onclick={() => (pageIndex = Math.min(totalPages - 1, pageIndex + 1))}
+							disabled={pageIndex >= totalPages - 1}
+							class="btn btn-secondary h-[44px] px-4 text-[14px]"
+						>
+							Next
+						</button>
+					</div>
+				</div>
+			{/if}
 		{/if}
 	</div>
 {/if}

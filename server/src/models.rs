@@ -26,6 +26,8 @@ pub struct ModuleListItem {
     pub last_completed_at: Option<DateTime<Utc>>,
     pub in_progress: bool,
     pub position_seconds: f64,
+    pub completed_segments: i32,
+    pub segment_count: i32,
 }
 
 #[derive(Debug, Clone, Serialize)]

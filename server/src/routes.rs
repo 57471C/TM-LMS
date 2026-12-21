@@ -131,8 +131,11 @@ struct ValidateResponse {
 
 fn clean_staff_id(raw: &str) -> Result<String, ApiError> {
     let id = raw.trim();
-    if id.is_empty() || id.len() > 64 {
+    if id.is_empty() {
         return Err(ApiError::bad("Enter a StaffID"));
+    }
+    if id.len() > 64 {
+        return Err(ApiError::bad("StaffID must be 64 characters or fewer"));
     }
     if !id
         .chars()
@@ -1252,6 +1255,14 @@ fn draft_from(body: ModuleBody) -> Result<ModuleDraft, ApiError> {
     if doc_id.is_empty() || title.is_empty() {
         return Err(ApiError::bad("DocID and title are required"));
     }
+    if doc_id.chars().count() > 120 {
+        return Err(ApiError::bad("DocID must be 120 characters or fewer"));
+    }
+    if title.chars().count() > 240 {
+        return Err(ApiError::bad(
+            "Module title must be 240 characters or fewer",
+        ));
+    }
     if !video::safe_filename(body.video_filename.trim()) {
         return Err(ApiError::bad("Video file must be a single .mp4 name"));
     }
@@ -1271,6 +1282,11 @@ fn draft_from(body: ModuleBody) -> Result<ModuleDraft, ApiError> {
         if title.is_empty() {
             return Err(ApiError::bad("Each segment needs a title"));
         }
+        if title.chars().count() > 200 {
+            return Err(ApiError::bad(
+                "Segment title must be 200 characters or fewer",
+            ));
+        }
         if segment.questions.is_empty() {
             return Err(ApiError::bad("Each gate needs a question"));
         }
@@ -1286,6 +1302,16 @@ fn draft_from(body: ModuleBody) -> Result<ModuleDraft, ApiError> {
             if prompt.is_empty() || choices.len() < 2 {
                 return Err(ApiError::bad(
                     "Each question needs a prompt and at least two choices",
+                ));
+            }
+            if prompt.chars().count() > 1000 {
+                return Err(ApiError::bad(
+                    "Question prompt must be 1,000 characters or fewer",
+                ));
+            }
+            if choices.iter().any(|choice| choice.chars().count() > 500) {
+                return Err(ApiError::bad(
+                    "Choice text must be 500 characters or fewer",
                 ));
             }
             let correct_indices = normalize_indices(question.correct_indices);
@@ -1319,6 +1345,11 @@ fn draft_from(body: ModuleBody) -> Result<ModuleDraft, ApiError> {
             .unwrap_or(std::cmp::Ordering::Equal)
     });
     let work_areas = normalize_work_areas(body.work_areas);
+    if work_areas.iter().any(|area| area.chars().count() > 120) {
+        return Err(ApiError::bad(
+            "Work area name must be 120 characters or fewer",
+        ));
+    }
     Ok(ModuleDraft {
         id: body.id,
         doc_id,
@@ -1667,7 +1698,10 @@ mod tests {
     use serde_json::json;
     use uuid::Uuid;
 
-    use super::{certificate_filename, chosen_indices_from, normalize_indices, normalize_work_areas};
+    use super::{
+        certificate_filename, chosen_indices_from, clean_staff_id, normalize_indices,
+        normalize_work_areas,
+    };
 
     fn local_noon(year: i32, month: u32, day: u32) -> chrono::DateTime<Utc> {
         chrono::Local
@@ -1753,5 +1787,18 @@ mod tests {
         assert_eq!(chosen_indices_from(&answers, q1), vec![0, 2]);
         assert_eq!(chosen_indices_from(&answers, q2), vec![1]);
         assert!(chosen_indices_from(&answers, Uuid::new_v4()).is_empty());
+    }
+
+    #[test]
+    fn clean_staff_id_reports_length_limit() {
+        let too_long = "A".repeat(65);
+        let err = clean_staff_id(&too_long).err().expect("expected error");
+        assert_eq!(err.message, "StaffID must be 64 characters or fewer");
+        let empty = clean_staff_id("   ").err().expect("expected error");
+        assert_eq!(empty.message, "Enter a StaffID");
+        assert_eq!(
+            clean_staff_id(&"A".repeat(64)).ok().expect("expected ok").len(),
+            64
+        );
     }
 }

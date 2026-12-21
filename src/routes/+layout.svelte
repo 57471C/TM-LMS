@@ -13,6 +13,8 @@
 	import "../app.css";
 	import BrandLockup from "$lib/components/BrandLockup.svelte";
 	import ToastHost from "$lib/components/ToastHost.svelte";
+	import BreakUiToggle from "$lib/dev/BreakUiToggle.svelte";
+	import { getBreakDataset } from "$lib/dev/breakFixtures";
 	import { loadStaff, type StaffSession } from "$lib/staff";
 
 	let { children } = $props();
@@ -20,6 +22,7 @@
 	let maintenance = $state(false);
 	let admin = $state(false);
 	let checking = $state(false);
+	let devKey = $state(0);
 
 	const pathname = $derived(page.url.pathname);
 	const blocked = $derived(
@@ -41,6 +44,12 @@
 	}
 
 	async function checkMaintenance() {
+		if (import.meta.env.DEV && getBreakDataset() !== "live") {
+			maintenance = false;
+			admin = false;
+			checking = false;
+			return;
+		}
 		checking = true;
 		try {
 			const res = await fetch("/api/health");
@@ -71,8 +80,17 @@
 
 	onMount(() => {
 		refresh();
+		const onDevDataChange = () => {
+			if (!import.meta.env.DEV) return;
+			devKey += 1;
+			refresh();
+		};
 		window.addEventListener("tm-lms-staff-change", refreshStaff);
-		return () => window.removeEventListener("tm-lms-staff-change", refreshStaff);
+		window.addEventListener("tm-lms-dev-data-change", onDevDataChange);
+		return () => {
+			window.removeEventListener("tm-lms-staff-change", refreshStaff);
+			window.removeEventListener("tm-lms-dev-data-change", onDevDataChange);
+		};
 	});
 	afterNavigate(refresh);
 </script>
@@ -125,7 +143,9 @@
 		</div>
 	{/if}
 	<div class="min-h-screen bg-canvas text-ink">
-		{@render children()}
+		{#key devKey}
+			{@render children()}
+		{/key}
 	</div>
 {:else if showLearnerShell && staff}
 	<div class="flex min-h-screen bg-canvas text-ink">
@@ -169,9 +189,14 @@
 
 			<div class="space-y-2.5 border-t border-border-subtle p-3">
 				<div class="rounded-md border border-border-subtle bg-canvas px-3 py-2">
-					<p class="truncate text-[13px] font-semibold text-ink">{staff.name}</p>
-					<p class="mt-0.5 font-mono text-[11px] text-ink-muted tabular-nums">
-						StaffID {staff.staff_id}{staff.work_area ? ` · ${staff.work_area}` : ""}
+					<p
+						dir="auto"
+						class="text-[13px] font-semibold leading-[1.35] text-ink [overflow-wrap:anywhere]"
+					>
+						{staff.name}
+					</p>
+					<p class="mt-0.5 font-mono text-[11px] leading-[1.4] text-ink-muted tabular-nums [overflow-wrap:anywhere]">
+						StaffID {staff.staff_id}{#if staff.work_area} · <span dir="auto">{staff.work_area}</span>{/if}
 					</p>
 				</div>
 				<a href="/admin/login" class="btn btn-secondary h-[36px] w-full px-3 text-[12px]">
@@ -195,18 +220,18 @@
 			{/if}
 
 			<!-- Tablet Portrait (<1024px) Single Top Bar + Desktop Sticky Top Bar -->
-			<header class="no-print sticky top-0 z-20 flex h-16 shrink-0 items-center justify-between gap-4 border-b border-border-subtle bg-surface px-4 sm:px-6">
+			<header class="no-print sticky top-0 z-20 flex min-h-16 shrink-0 flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-border-subtle bg-surface px-4 py-2 sm:px-6">
 				<div class="flex min-w-0 items-center gap-4">
-					<div class="lg:hidden">
+					<div class="shrink-0 lg:hidden">
 						<BrandLockup variant="navy" size="sm" label="" />
 					</div>
-					<h1 class="hidden truncate font-display text-[20px] font-bold tracking-[-0.02em] text-ink lg:block">
+					<h1 class="hidden font-display text-[20px] font-bold leading-[1.25] tracking-[-0.02em] text-ink [overflow-wrap:anywhere] lg:block">
 						{pageTitle}
 					</h1>
 				</div>
 
 				<!-- Inline Tablet Nav (<1024px) — 44px touch targets, no bottom bar -->
-				<nav aria-label="Tablet navigation" class="flex items-center gap-2 lg:hidden">
+				<nav aria-label="Tablet navigation" class="flex flex-wrap items-center gap-2 lg:hidden">
 					<a
 						href="/"
 						class={`btn h-[44px] px-3 text-[13px] ${
@@ -215,7 +240,7 @@
 								: "btn-ghost"
 						}`}
 					>
-						<User class="h-4 w-4" strokeWidth={2} aria-hidden="true" />
+						<User class="h-4 w-4 shrink-0" strokeWidth={2} aria-hidden="true" />
 						<span>Staff</span>
 					</a>
 					<a
@@ -226,25 +251,27 @@
 								: "btn-ghost"
 						}`}
 					>
-						<LayoutGrid class="h-4 w-4" strokeWidth={2} aria-hidden="true" />
+						<LayoutGrid class="h-4 w-4 shrink-0" strokeWidth={2} aria-hidden="true" />
 						<span>Modules</span>
 					</a>
 					<a href="/admin/login" class="btn btn-secondary h-[44px] px-3 text-[13px]">
-						<Shield class="h-4 w-4" strokeWidth={2} aria-hidden="true" />
+						<Shield class="h-4 w-4 shrink-0" strokeWidth={2} aria-hidden="true" />
 						<span>Admin</span>
 					</a>
 				</nav>
 
-				<div class="hidden items-center gap-2 sm:flex">
-					<span class="rounded-full border border-border bg-surface-alt px-3 py-1 font-mono text-[12px] font-medium text-ink-secondary tabular-nums">
-						{staff.staff_id} · {staff.name}
+				<div class="hidden min-w-0 max-w-full items-center gap-2 sm:flex">
+					<span class="max-w-full rounded-2xl border border-border bg-surface-alt px-3 py-1 font-mono text-[12px] font-medium leading-[1.35] text-ink-secondary tabular-nums whitespace-normal [overflow-wrap:anywhere]">
+						{staff.staff_id} · <span dir="auto">{staff.name}</span>
 					</span>
 				</div>
 			</header>
 
 			<main class="flex-1">
 				<div class="mx-auto max-w-[1152px] px-4 py-6 sm:px-6">
-					{@render children()}
+					{#key devKey}
+						{@render children()}
+					{/key}
 				</div>
 			</main>
 		</div>
@@ -252,6 +279,12 @@
 {:else}
 	<!-- Unauthenticated Entry (/) -->
 	<div class="min-h-screen bg-canvas text-ink">
-		{@render children()}
+		{#key devKey}
+			{@render children()}
+		{/key}
 	</div>
+{/if}
+
+{#if import.meta.env.DEV && !isAdminRoute}
+	<BreakUiToggle />
 {/if}

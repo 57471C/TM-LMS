@@ -10,7 +10,7 @@
 		Loader2,
 	} from "lucide-svelte";
 	import { ACKNOWLEDGMENT_TEXT, buildCertificate, certificateFilename } from "$lib/certificate";
-	import StatusBadge from "$lib/components/StatusBadge.svelte";
+	import StatusBadge, { type StatusTone } from "$lib/components/StatusBadge.svelte";
 	import { api } from "$lib/http";
 	import { bytesToBase64, formatChoices, type CompletionResult, type Review } from "$lib/player";
 	import { loadStaff } from "$lib/staff";
@@ -28,6 +28,36 @@
 	let canvas = $state<HTMLCanvasElement | null>(null);
 	let drawing = false;
 	let ctx: CanvasRenderingContext2D | null = null;
+	let canvasCssW = 640;
+	let canvasCssH = 180;
+
+	function applyStrokeStyle() {
+		if (!ctx) return;
+		ctx.lineWidth = 2.5;
+		ctx.lineCap = "round";
+		ctx.strokeStyle = "#0F172A";
+	}
+
+	function syncCanvasSize(force = false) {
+		if (!canvas || (drew && !force)) return;
+		const rect = canvas.getBoundingClientRect();
+		if (rect.width <= 0 || rect.height <= 0) return;
+		const dpr = Math.max(1, window.devicePixelRatio || 1);
+		canvasCssW = rect.width;
+		canvasCssH = rect.height;
+		canvas.width = Math.max(1, Math.round(rect.width * dpr));
+		canvas.height = Math.max(1, Math.round(rect.height * dpr));
+		ctx = canvas.getContext("2d");
+		if (!ctx) return;
+		ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+		applyStrokeStyle();
+	}
+
+	function syncTone(status: string): StatusTone {
+		if (status === "ok" || status === "synced") return "compliant";
+		if (status === "failed") return "critical";
+		return "pending";
+	}
 
 	onMount(async () => {
 		const staff = loadStaff();
@@ -46,19 +76,20 @@
 
 	$effect(() => {
 		if (!canvas) return;
-		ctx = canvas.getContext("2d");
-		if (!ctx) return;
-		ctx.lineWidth = 2.5;
-		ctx.lineCap = "round";
-		ctx.strokeStyle = "#0F172A";
+		syncCanvasSize(true);
+		const observer = new ResizeObserver(() => {
+			syncCanvasSize(false);
+		});
+		observer.observe(canvas);
+		return () => observer.disconnect();
 	});
 
 	function point(event: PointerEvent) {
 		if (!canvas) return { x: 0, y: 0 };
 		const rect = canvas.getBoundingClientRect();
 		return {
-			x: ((event.clientX - rect.left) / rect.width) * canvas.width,
-			y: ((event.clientY - rect.top) / rect.height) * canvas.height,
+			x: event.clientX - rect.left,
+			y: event.clientY - rect.top,
 		};
 	}
 
@@ -85,8 +116,9 @@
 
 	function clearCanvas() {
 		if (!ctx || !canvas) return;
-		ctx.clearRect(0, 0, canvas.width, canvas.height);
+		ctx.clearRect(0, 0, canvasCssW, canvasCssH);
 		drew = false;
+		syncCanvasSize(true);
 	}
 
 	function triggerPdfDownload(pdf: Uint8Array, filename: string) {
@@ -145,19 +177,24 @@
 
 <!-- Sticky 56px Minimal Lesson Header -->
 <header class="sticky top-0 z-20 border-b border-border-subtle bg-surface">
-	<div class="mx-auto flex h-[56px] max-w-4xl items-center justify-between gap-3 px-4">
+	<div class="mx-auto flex min-h-[56px] max-w-4xl flex-wrap items-center justify-between gap-x-3 gap-y-2 px-4 py-2">
 		<a
 			href={result ? "/modules" : `/modules/${moduleId}`}
 			class="btn btn-secondary h-[38px] shrink-0 px-3 text-[13px]"
 		>
-			<ArrowLeft class="h-4 w-4" strokeWidth={2} aria-hidden="true" />
+			<ArrowLeft class="h-4 w-4 shrink-0" strokeWidth={2} aria-hidden="true" />
 			<span>{result ? "Modules" : "Back to Video"}</span>
 		</a>
 
 		{#if review}
-			<div class="min-w-0 text-center">
-				<p class="truncate font-mono text-[11px] text-ink-muted">{review.doc_id}</p>
-				<p class="truncate font-display text-[14px] font-semibold text-ink">{review.title}</p>
+			<div class="min-w-0 flex-1 text-center">
+				<p class="font-mono text-[11px] text-ink-muted [overflow-wrap:anywhere]">{review.doc_id}</p>
+				<p
+					dir="auto"
+					class="font-display text-[14px] font-semibold leading-[1.3] text-ink [overflow-wrap:anywhere]"
+				>
+					{review.title}
+				</p>
 			</div>
 		{/if}
 
@@ -200,11 +237,11 @@
 			<section class="rounded-lg border border-compliant-border bg-compliant-bg p-5 sm:p-6">
 				<div class="flex items-start gap-3">
 					<CheckCircle2 class="mt-0.5 h-6 w-6 shrink-0 text-compliant" strokeWidth={2} aria-hidden="true" />
-					<div class="space-y-1">
+					<div class="min-w-0 flex-1 space-y-1">
 						<h1 class="font-display text-[22px] font-bold text-compliant">
 							Completion Record Saved
 						</h1>
-						<p class="text-[15px] leading-[1.55] text-ink">
+						<p dir="auto" class="text-[15px] leading-[1.55] text-ink [overflow-wrap:anywhere]">
 							<strong>{review.title}</strong> for <strong>{review.staff_name}</strong> (<span class="font-mono">{review.staff_id}</span>) is stored in Triple M Learning and your PDF certificate has downloaded.
 						</p>
 					</div>
@@ -212,11 +249,11 @@
 
 				<div class="mt-4 flex flex-wrap gap-2">
 					<StatusBadge
-						tone={result.swp_status === "ok" || result.swp_status === "synced" ? "compliant" : "pending"}
+						tone={syncTone(result.swp_status)}
 						label={`SWP: ${result.swp_status}`}
 					/>
 					<StatusBadge
-						tone={result.filehold_status === "ok" || result.filehold_status === "uploaded" ? "compliant" : "pending"}
+						tone={syncTone(result.filehold_status)}
 						label={`FileHold: ${result.filehold_status}`}
 					/>
 				</div>
@@ -255,40 +292,60 @@
 		<div class="space-y-5">
 			<!-- Summary Banner -->
 			<section class="card-surface border-t-[3px] border-t-navy p-5">
-				<p class="font-mono text-[12px] font-medium text-ink-muted">{review.doc_id} · SIGN-OFF</p>
-				<h1 class="mt-1 font-display text-[24px] font-bold tracking-[-0.02em] text-ink">
+				<p class="font-mono text-[12px] font-medium text-ink-muted [overflow-wrap:anywhere]">
+					{review.doc_id} · SIGN-OFF
+				</p>
+				<h1
+					dir="auto"
+					class="mt-1 font-display text-[24px] font-bold leading-[1.25] tracking-[-0.02em] text-ink [overflow-wrap:anywhere]"
+				>
 					{review.title}
 				</h1>
-				<p class="mt-1 text-[14px] text-ink-secondary">
+				<p dir="auto" class="mt-1 text-[14px] text-ink-secondary [overflow-wrap:anywhere]">
 					{review.staff_name} · <span class="font-mono">{review.staff_id}</span> · {review.work_area || "All areas"}
 				</p>
 			</section>
 
 			<!-- Checkpoint Q&A Review -->
-			<ol class="space-y-3">
-				{#each review.segments as segment}
-					<li class="card-surface border-border p-4 sm:p-5 space-y-3">
-						<div class="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle pb-2.5">
-							<h2 class="font-display text-[16px] font-semibold text-ink">{segment.title}</h2>
-							<StatusBadge
-								tone={segment.result === "tick" ? "compliant" : "critical"}
-								label={segment.result === "tick" ? "Passed" : "Not Passed"}
-							/>
-						</div>
+			{#if review.segments.length > 0}
+				<ol class="space-y-3">
+					{#each review.segments as segment}
+						<li class="card-surface border-border p-4 sm:p-5 space-y-3">
+							<div class="flex flex-wrap items-start justify-between gap-2 border-b border-border-subtle pb-2.5">
+								<h2
+									dir="auto"
+									class="min-w-0 flex-1 font-display text-[16px] font-semibold leading-[1.35] text-ink [overflow-wrap:anywhere]"
+								>
+									{segment.title}
+								</h2>
+								<StatusBadge
+									tone={segment.result === "tick" ? "compliant" : "critical"}
+									label={segment.result === "tick" ? "Passed" : "Not Passed"}
+								/>
+							</div>
 
-						<div class="space-y-2.5">
-							{#each segment.questions as question}
-								<div>
-									<p class="text-[16px] font-medium leading-[1.45] text-ink">{question.prompt}</p>
-									<p class="mt-0.5 text-[14px] text-ink-secondary">
-										{question.chosen_indices.length > 1 ? "Your answers" : "Your answer"}: {formatChoices(question.choices, question.chosen_indices, "No answer")}
-									</p>
-								</div>
-							{/each}
-						</div>
-					</li>
-				{/each}
-			</ol>
+							<div class="space-y-2.5">
+								{#each segment.questions as question}
+									<div class="min-w-0">
+										<p
+											dir="auto"
+											class="text-[16px] font-medium leading-[1.45] text-ink [overflow-wrap:anywhere]"
+										>
+											{question.prompt}
+										</p>
+										<p
+											dir="auto"
+											class="mt-0.5 text-[14px] text-ink-secondary [overflow-wrap:anywhere]"
+										>
+											{question.chosen_indices.length > 1 ? "Your answers" : "Your answer"}: {formatChoices(question.choices, question.chosen_indices, "No answer")}
+										</p>
+									</div>
+								{/each}
+							</div>
+						</li>
+					{/each}
+				</ol>
+			{/if}
 
 			<!-- Signature & Acknowledgment Form -->
 			<form class="card-surface border-border p-5 space-y-4" onsubmit={submit}>
@@ -320,7 +377,7 @@
 					></canvas>
 					<div class="pointer-events-none absolute inset-x-6 bottom-5 border-b border-dashed border-border"></div>
 					{#if !drew}
-						<span class="pointer-events-none absolute bottom-6 left-6 text-[12px] text-ink-disabled">
+						<span class="pointer-events-none absolute right-6 bottom-6 left-6 text-[12px] leading-[1.3] text-ink-disabled">
 							Sign above this line with mouse, stylus, or finger
 						</span>
 					{/if}

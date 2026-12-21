@@ -34,7 +34,7 @@
 </script>
 
 <span
-	class={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold leading-[1.2] tracking-[0.04em] tabular-nums whitespace-nowrap ${styles[tone]}`}
+	class={`inline-flex shrink-0 items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold leading-[1.2] tracking-[0.04em] tabular-nums whitespace-nowrap ${styles[tone]}`}
 >
 	{#if tone === "compliant"}
 		<CheckCircle2 class="h-3 w-3 shrink-0" strokeWidth={2} aria-hidden="true" />
