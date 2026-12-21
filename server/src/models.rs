@@ -36,6 +36,7 @@ pub struct Module {
     pub doc_id: String,
     pub title: String,
     pub work_areas: Vec<String>,
+    pub staff_ids: Vec<String>,
     pub visible: bool,
     pub video_filename: String,
 }
@@ -126,6 +127,7 @@ pub struct ModuleDraft {
     pub doc_id: String,
     pub title: String,
     pub work_areas: Vec<String>,
+    pub staff_ids: Vec<String>,
     pub visible: bool,
     pub video_filename: String,
     pub segments: Vec<NewSegment>,

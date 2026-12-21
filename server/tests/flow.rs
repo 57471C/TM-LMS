@@ -836,3 +836,225 @@ async fn multi_correct_question_grading_and_review() {
     .await;
     assert_eq!(status, StatusCode::OK);
 }
+
+#[tokio::test]
+async fn staff_member_allocation_and_strict_lookup() {
+    let app = app(state().await);
+
+    let (status, cookie, _) = call(
+        &app,
+        "POST",
+        "/api/admin/login",
+        Some(json!({"username": "admin", "password": "admin"})),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let cookie = cookie.split(';').next().unwrap().to_string();
+
+    let (status, _, found) = call(
+        &app,
+        "POST",
+        "/api/admin/staff/lookup",
+        Some(json!({"staff_id": "1001"})),
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{found}");
+    assert_eq!(found["staff_id"], "1001");
+    assert_eq!(found["name"], "Jane Carter");
+
+    let (status, _, _) = call(
+        &app,
+        "POST",
+        "/api/admin/staff/lookup",
+        Some(json!({"staff_id": "9999"})),
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    let (status, _, search) = call(
+        &app,
+        "GET",
+        "/api/admin/staff?q=100",
+        None,
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{search}");
+    let found_ids: Vec<&str> = search
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|e| e["staff_id"].as_str())
+        .collect();
+    assert!(found_ids.contains(&"1001"));
+    assert!(found_ids.contains(&"1002"));
+
+    let (status, _, existing_modules) =
+        call(&app, "GET", "/api/admin/modules", None, Some(&cookie)).await;
+    assert_eq!(status, StatusCode::OK);
+    let existing_id = existing_modules
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["doc_id"] == "SWP-STAFF-ALLOC")
+        .and_then(|m| m["id"].as_str())
+        .map(|s| s.to_string());
+
+    let make_payload = |id: Option<&str>, work_areas: Vec<&str>, staff_ids: Vec<&str>, visible: bool| {
+        json!({
+            "id": id,
+            "doc_id": "SWP-STAFF-ALLOC",
+            "title": "Leading Hand Module",
+            "work_areas": work_areas,
+            "staff_ids": staff_ids,
+            "visible": visible,
+            "video_filename": "sample.mp4",
+            "segments": [{
+                "title": "Check",
+                "start_seconds": 0.0,
+                "gate_seconds": 1.0,
+                "questions": [{
+                    "prompt": "Confirm?",
+                    "choices": ["Yes", "No"],
+                    "correct_indices": [0]
+                }]
+            }]
+        })
+    };
+
+    // Unknown StaffID rejected strictly
+    let (status, _, err) = call(
+        &app,
+        "POST",
+        "/api/admin/modules",
+        Some(make_payload(existing_id.as_deref(), vec![], vec!["9999"], true)),
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{err}");
+
+    // Staff-only allocation: only 1001 sees & can start; 1003 (same area) and 1002 blocked
+    let (status, _, saved) = call(
+        &app,
+        "POST",
+        "/api/admin/modules",
+        Some(make_payload(existing_id.as_deref(), vec![], vec!["1001"], true)),
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    let module_id = saved["id"].as_str().unwrap().to_string();
+
+    let (status, _, detail) = call(
+        &app,
+        "GET",
+        &format!("/api/admin/modules/{module_id}"),
+        None,
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{detail}");
+    assert_eq!(detail["staff_ids"], json!(["1001"]));
+    assert_eq!(detail["staff_members"][0]["name"], "Jane Carter");
+
+    let (status, _, list_1001) =
+        call(&app, "GET", "/api/modules?staff_id=1001", None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(list_1001["modules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|m| m["doc_id"] == "SWP-STAFF-ALLOC"));
+
+    let (status, _, _) = call(
+        &app,
+        "POST",
+        &format!("/api/modules/{module_id}/start"),
+        Some(json!({"staff_id": "1001"})),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    for other_id in ["1002", "1003"] {
+        let (status, _, list_other) = call(
+            &app,
+            "GET",
+            &format!("/api/modules?staff_id={other_id}"),
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(!list_other["modules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["doc_id"] == "SWP-STAFF-ALLOC"));
+
+        let (status, _, _) = call(
+            &app,
+            "POST",
+            &format!("/api/modules/{module_id}/start"),
+            Some(json!({"staff_id": other_id})),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+    }
+
+    // Union allocation: Workshop + individual 1002 => 1001, 1002, 1003 all see & can start
+    let (status, _, _) = call(
+        &app,
+        "POST",
+        "/api/admin/modules",
+        Some(make_payload(Some(&module_id), vec!["Workshop"], vec!["1002"], true)),
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    for staff_id in ["1001", "1002", "1003"] {
+        let (status, _, list_res) = call(
+            &app,
+            "GET",
+            &format!("/api/modules?staff_id={staff_id}"),
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(
+            list_res["modules"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|m| m["doc_id"] == "SWP-STAFF-ALLOC"),
+            "{staff_id} missing union module"
+        );
+
+        let (status, _, _) = call(
+            &app,
+            "POST",
+            &format!("/api/modules/{module_id}/start"),
+            Some(json!({"staff_id": staff_id})),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+    }
+
+    // Cleanup
+    let (status, _, _) = call(
+        &app,
+        "POST",
+        "/api/admin/modules",
+        Some(make_payload(Some(&module_id), vec![], vec![], false)),
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+}

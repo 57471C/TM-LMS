@@ -58,6 +58,87 @@ impl Db {
         }))
     }
 
+    pub async fn get_employees_by_ids(
+        &self,
+        staff_ids: &[String],
+    ) -> anyhow::Result<Vec<Employee>> {
+        if staff_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let lowered: Vec<String> = staff_ids.iter().map(|id| id.to_ascii_lowercase()).collect();
+        let client = self.pool.get().await?;
+        let rows = client
+            .query(
+                "SELECT staff_id, name, work_area
+                 FROM employees
+                 WHERE LOWER(staff_id) = ANY($1)
+                 ORDER BY staff_id",
+                &[&lowered],
+            )
+            .await?;
+        Ok(rows
+            .into_iter()
+            .map(|row| Employee {
+                staff_id: row.get("staff_id"),
+                name: row.get("name"),
+                work_area: row.get("work_area"),
+            })
+            .collect())
+    }
+
+    pub async fn search_employees(
+        &self,
+        query: &str,
+        limit: i64,
+    ) -> anyhow::Result<Vec<Employee>> {
+        let trimmed = query.trim();
+        let client = self.pool.get().await?;
+        let rows = if trimmed.is_empty() {
+            client
+                .query(
+                    "SELECT staff_id, name, work_area
+                     FROM employees
+                     ORDER BY staff_id
+                     LIMIT $1",
+                    &[&limit],
+                )
+                .await?
+        } else {
+            let escaped = trimmed
+                .replace('\\', "\\\\")
+                .replace('%', "\\%")
+                .replace('_', "\\_");
+            let contains = format!("%{escaped}%");
+            let prefix = format!("{escaped}%");
+            client
+                .query(
+                    "SELECT staff_id, name, work_area
+                     FROM employees
+                     WHERE staff_id ILIKE $1 ESCAPE '\\'
+                        OR name ILIKE $1 ESCAPE '\\'
+                        OR work_area ILIKE $1 ESCAPE '\\'
+                     ORDER BY
+                         CASE
+                             WHEN LOWER(staff_id) = LOWER($2) THEN 0
+                             WHEN LOWER(staff_id) LIKE LOWER($3) ESCAPE '\\' THEN 1
+                             ELSE 2
+                         END,
+                         staff_id
+                     LIMIT $4",
+                    &[&contains, &trimmed, &prefix, &limit],
+                )
+                .await?
+        };
+        Ok(rows
+            .into_iter()
+            .map(|row| Employee {
+                staff_id: row.get("staff_id"),
+                name: row.get("name"),
+                work_area: row.get("work_area"),
+            })
+            .collect())
+    }
+
     pub async fn upsert_employee(
         &self,
         staff_id: &str,
@@ -185,10 +266,14 @@ impl Db {
                  LEFT JOIN progress p ON p.module_id = m.id AND p.staff_id = $1
                  WHERE m.visible
                    AND (
-                       cardinality(m.work_areas) = 0
+                       (cardinality(m.work_areas) = 0 AND cardinality(m.staff_ids) = 0)
                        OR EXISTS (
                            SELECT 1 FROM unnest(m.work_areas) AS a
                            WHERE LOWER(a) = LOWER($2)
+                       )
+                       OR EXISTS (
+                           SELECT 1 FROM unnest(m.staff_ids) AS s
+                           WHERE LOWER(s) = LOWER($1)
                        )
                    )
                    AND (
@@ -226,7 +311,7 @@ impl Db {
         let client = self.pool.get().await?;
         let Some(row) = client
             .query_opt(
-                "SELECT id, doc_id, title, work_areas, visible, video_filename FROM modules WHERE id = $1",
+                "SELECT id, doc_id, title, work_areas, staff_ids, visible, video_filename FROM modules WHERE id = $1",
                 &[&id],
             )
             .await?
@@ -585,7 +670,7 @@ impl Db {
         let client = self.pool.get().await?;
         let rows = client
             .query(
-                "SELECT id, doc_id, title, work_areas, visible, video_filename
+                "SELECT id, doc_id, title, work_areas, staff_ids, visible, video_filename
                  FROM modules ORDER BY title",
                 &[],
             )
@@ -598,12 +683,13 @@ impl Db {
         let tx = client.transaction().await?;
         let id = draft.id.unwrap_or_else(Uuid::new_v4);
         tx.execute(
-            "INSERT INTO modules (id, doc_id, title, work_areas, visible, video_filename)
-             VALUES ($1, $2, $3, $4, $5, $6)
+            "INSERT INTO modules (id, doc_id, title, work_areas, staff_ids, visible, video_filename)
+             VALUES ($1, $2, $3, $4, $5, $6, $7)
              ON CONFLICT (id) DO UPDATE SET
                 doc_id = EXCLUDED.doc_id,
                 title = EXCLUDED.title,
                 work_areas = EXCLUDED.work_areas,
+                staff_ids = EXCLUDED.staff_ids,
                 visible = EXCLUDED.visible,
                 video_filename = EXCLUDED.video_filename",
             &[
@@ -611,6 +697,7 @@ impl Db {
                 &draft.doc_id,
                 &draft.title,
                 &draft.work_areas,
+                &draft.staff_ids,
                 &draft.visible,
                 &draft.video_filename,
             ],
@@ -844,6 +931,7 @@ fn module_from(row: &Row) -> Module {
         doc_id: row.get("doc_id"),
         title: row.get("title"),
         work_areas: row.get("work_areas"),
+        staff_ids: row.get("staff_ids"),
         visible: row.get("visible"),
         video_filename: row.get("video_filename"),
     }

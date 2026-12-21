@@ -28,8 +28,14 @@
 		doc_id: string;
 		title: string;
 		work_areas: string[];
+		staff_ids: string[];
 		visible: boolean;
 		video_filename: string;
+	};
+	type StaffMember = {
+		staff_id: string;
+		name: string;
+		work_area: string;
 	};
 	type ExceptionRow = {
 		id: string;
@@ -86,6 +92,14 @@
 	let newWorkArea = $state("");
 	let addingWorkArea = $state(false);
 	let deletingWorkArea = $state<string | null>(null);
+	let selectedStaff = $state<StaffMember[]>([]);
+	let staffInput = $state("");
+	let staffLookupPending = $state(false);
+	let staffError = $state("");
+	let staffSuggestions = $state<StaffMember[]>([]);
+	let staffDropdownOpen = $state(false);
+	let staffSuggestSeq = 0;
+	let staffSuggestTimer: ReturnType<typeof setTimeout> | null = null;
 	let filename = $state("sample.mp4");
 	let visible = $state(true);
 	let editing = $state<string | null>(null);
@@ -129,6 +143,129 @@
 		if (!query) return allWorkAreaOptions;
 		return allWorkAreaOptions.filter((area) => area.toLowerCase().includes(query));
 	});
+
+	const allocationSummary = $derived.by(() => {
+		const areas = selectedWorkAreas.length;
+		const staff = selectedStaff.length;
+		if (areas === 0 && staff === 0) return "All staff";
+		if (areas > 0 && staff === 0) {
+			return `${areas} work ${areas === 1 ? "area" : "areas"}`;
+		}
+		if (areas === 0 && staff > 0) {
+			return `${staff} staff ${staff === 1 ? "member" : "members"} only`;
+		}
+		return `${areas} work ${areas === 1 ? "area" : "areas"} + ${staff} staff ${staff === 1 ? "member" : "members"}`;
+	});
+	const visibleStaffSuggestions = $derived.by(() => {
+		const selected = new Set(
+			selectedStaff.map((member) => member.staff_id.toLowerCase()),
+		);
+		return staffSuggestions.filter(
+			(member) => !selected.has(member.staff_id.toLowerCase()),
+		);
+	});
+
+	function formatAllocation(item: ModuleRow): string {
+		const areas = item.work_areas;
+		const staff = item.staff_ids ?? [];
+		if (areas.length === 0 && staff.length === 0) return "All staff";
+		if (staff.length === 0) return areas.join(", ");
+		const staffLabel =
+			staff.length <= 3
+				? `${staff.length} staff (${staff.join(", ")})`
+				: `${staff.length} staff (${staff.slice(0, 3).join(", ")} +${staff.length - 3})`;
+		if (areas.length === 0) return staffLabel;
+		return `${areas.join(", ")} + ${staff.length} staff`;
+	}
+
+	function allocationTitle(item: ModuleRow): string {
+		const parts: string[] = [];
+		if (item.work_areas.length > 0) {
+			parts.push(`Work areas: ${item.work_areas.join(", ")}`);
+		}
+		const staff = item.staff_ids ?? [];
+		if (staff.length > 0) {
+			parts.push(`Staff IDs: ${staff.join(", ")}`);
+		}
+		return parts.length > 0 ? parts.join(" · ") : "All staff";
+	}
+
+	function mergeSelectedStaff(member: StaffMember) {
+		const needle = member.staff_id.trim().toLowerCase();
+		if (
+			selectedStaff.some((item) => item.staff_id.toLowerCase() === needle)
+		) {
+			return;
+		}
+		selectedStaff = [...selectedStaff, member].sort((a, b) =>
+			a.staff_id.toLowerCase().localeCompare(b.staff_id.toLowerCase()),
+		);
+	}
+
+	function removeStaff(staffId: string) {
+		const needle = staffId.trim().toLowerCase();
+		selectedStaff = selectedStaff.filter(
+			(item) => item.staff_id.toLowerCase() !== needle,
+		);
+	}
+
+	function scheduleStaffSuggestions(query: string) {
+		if (staffSuggestTimer) clearTimeout(staffSuggestTimer);
+		staffSuggestTimer = setTimeout(() => {
+			void fetchStaffSuggestions(query);
+		}, 120);
+	}
+
+	async function fetchStaffSuggestions(query: string) {
+		const seq = (staffSuggestSeq += 1);
+		try {
+			const params = query.trim()
+				? `?q=${encodeURIComponent(query.trim())}`
+				: "";
+			const results = await api<StaffMember[]>(`/api/admin/staff${params}`);
+			if (seq !== staffSuggestSeq) return;
+			staffSuggestions = results;
+		} catch {
+			if (seq !== staffSuggestSeq) return;
+			staffSuggestions = [];
+		}
+	}
+
+	function selectCachedStaff(member: StaffMember) {
+		mergeSelectedStaff(member);
+		staffInput = "";
+		staffError = "";
+		staffDropdownOpen = false;
+	}
+
+	async function addStaffById() {
+		const raw = staffInput.trim();
+		if (!raw || staffLookupPending) return;
+		staffError = "";
+		const needle = raw.toLowerCase();
+		if (
+			selectedStaff.some((item) => item.staff_id.toLowerCase() === needle)
+		) {
+			staffInput = "";
+			staffDropdownOpen = false;
+			return;
+		}
+		staffLookupPending = true;
+		try {
+			const member = await api<StaffMember>("/api/admin/staff/lookup", {
+				method: "POST",
+				body: JSON.stringify({ staff_id: raw }),
+			});
+			mergeSelectedStaff(member);
+			staffInput = "";
+			staffDropdownOpen = false;
+		} catch (err) {
+			staffError =
+				err instanceof Error ? err.message : "Could not verify StaffID";
+		} finally {
+			staffLookupPending = false;
+		}
+	}
 
 	function hasWorkArea(area: string): boolean {
 		const needle = area.trim().toLowerCase();
@@ -471,6 +608,16 @@
 		newWorkArea = "";
 		addingWorkArea = false;
 		deletingWorkArea = null;
+		selectedStaff = [];
+		staffInput = "";
+		staffLookupPending = false;
+		staffError = "";
+		staffSuggestions = [];
+		staffDropdownOpen = false;
+		if (staffSuggestTimer) {
+			clearTimeout(staffSuggestTimer);
+			staffSuggestTimer = null;
+		}
 		filename = "sample.mp4";
 		visible = true;
 		segments = [blankSegment()];
@@ -491,6 +638,8 @@
 				doc_id: string;
 				title: string;
 				work_areas: string[];
+				staff_ids: string[];
+				staff_members: StaffMember[];
 				visible: boolean;
 				video_filename: string;
 				segments: {
@@ -507,6 +656,15 @@
 			workAreaPickerOpen = false;
 			workAreaQuery = "";
 			newWorkArea = "";
+			selectedStaff = (detail.staff_members ?? detail.staff_ids.map((id) => ({
+				staff_id: id,
+				name: "",
+				work_area: "",
+			}))).slice();
+			staffInput = "";
+			staffError = "";
+			staffSuggestions = [];
+			staffDropdownOpen = false;
 			filename = detail.video_filename;
 			visible = detail.visible;
 			segments = detail.segments.map((segment) => ({
@@ -571,6 +729,7 @@
 					doc_id: docId,
 					title,
 					work_areas: selectedWorkAreas,
+					staff_ids: selectedStaff.map((member) => member.staff_id),
 					visible,
 					video_filename: filename,
 					segments: payloadSegments,
@@ -823,7 +982,7 @@
 										<tr class="border-b border-border bg-surface-alt text-[12px] font-semibold text-ink-secondary">
 											<th class="px-4 py-2.5">DocID</th>
 											<th class="px-4 py-2.5">Module Title</th>
-											<th class="px-4 py-2.5">Work Areas</th>
+											<th class="px-4 py-2.5">Allocation</th>
 											<th class="px-4 py-2.5">Video File</th>
 											<th class="px-4 py-2.5">Status</th>
 											<th class="px-4 py-2.5 text-right">Actions</th>
@@ -836,8 +995,11 @@
 													{item.doc_id}
 												</td>
 												<td class="px-4 py-2 font-medium text-ink">{item.title}</td>
-												<td class="px-4 py-2 text-ink-secondary">
-													{item.work_areas.length > 0 ? item.work_areas.join(", ") : "All areas"}
+												<td
+													class="px-4 py-2 text-ink-secondary"
+													title={allocationTitle(item)}
+												>
+													{formatAllocation(item)}
 												</td>
 												<td class="px-4 py-2 font-mono text-[12px] text-ink-muted">
 													{item.video_filename}
@@ -1217,10 +1379,19 @@
 						<span>Visible in Staff Catalog</span>
 					</label>
 
+					<div class="rounded-md border border-navy-tint-border bg-navy-tint px-3 py-2">
+						<p class="text-[11px] font-semibold uppercase tracking-[0.05em] text-navy/80">
+							Allocation Access
+						</p>
+						<p class="mt-0.5 text-[13px] font-semibold text-navy">
+							{allocationSummary}
+						</p>
+					</div>
+
 					<div class="space-y-2 pt-1">
 						<div class="flex items-center justify-between gap-2">
 							<span class="block text-[12px] font-semibold text-ink">
-								Work Areas (none selected = all)
+								Work Areas
 							</span>
 							{#if selectedWorkAreas.length > 0}
 								<span class="text-[12px] font-medium text-navy tabular-nums">
@@ -1237,7 +1408,9 @@
 										onclick={() => (workAreaPickerOpen = !workAreaPickerOpen)}
 										class="text-left text-[13px] text-ink-secondary"
 									>
-										All work areas (all staff)
+										{selectedStaff.length === 0
+											? "All work areas (all staff)"
+											: "None (staff-only allocation)"}
 									</button>
 								{:else}
 									{#each selectedWorkAreas as area}
@@ -1353,6 +1526,132 @@
 									</button>
 								</div>
 							</div>
+						{/if}
+					</div>
+
+					<div class="space-y-2 border-t border-border-subtle pt-3">
+						<div class="flex items-center justify-between gap-2">
+							<label for="m-staff-id" class="block text-[12px] font-semibold text-ink">
+								Staff Members
+							</label>
+							{#if selectedStaff.length > 0}
+								<button
+									type="button"
+									onclick={() => (selectedStaff = [])}
+									class="text-[12px] font-medium text-ink-muted hover:text-critical"
+								>
+									Clear ({selectedStaff.length})
+								</button>
+							{/if}
+						</div>
+
+						<div class="relative">
+							<div class="flex items-center gap-2">
+								<input
+									id="m-staff-id"
+									type="text"
+									bind:value={staffInput}
+									placeholder="Enter StaffID or search cached…"
+									autocomplete="off"
+									onfocus={() => {
+										staffDropdownOpen = true;
+										void fetchStaffSuggestions(staffInput);
+									}}
+									oninput={() => {
+										staffError = "";
+										staffDropdownOpen = true;
+										scheduleStaffSuggestions(staffInput);
+									}}
+									onkeydown={(event) => {
+										if (event.key === "Enter") {
+											event.preventDefault();
+											void addStaffById();
+										} else if (event.key === "Escape") {
+											staffDropdownOpen = false;
+										}
+									}}
+									onblur={() => {
+										setTimeout(() => {
+											staffDropdownOpen = false;
+										}, 150);
+									}}
+									class="field-input h-[36px] flex-1 bg-white font-mono text-[13px]"
+								/>
+								<button
+									type="button"
+									disabled={staffLookupPending || !staffInput.trim()}
+									onclick={() => void addStaffById()}
+									class="btn btn-secondary h-[36px] shrink-0 px-3 text-[12px]"
+								>
+									{#if staffLookupPending}
+										<Loader2 class="h-3.5 w-3.5 animate-spin" strokeWidth={2} aria-hidden="true" />
+									{:else}
+										<Plus class="h-3.5 w-3.5" strokeWidth={2} aria-hidden="true" />
+									{/if}
+									<span>Add</span>
+								</button>
+							</div>
+
+							{#if staffDropdownOpen && visibleStaffSuggestions.length > 0}
+								<div class="mt-1 max-h-48 overflow-y-auto rounded-md border border-border bg-surface shadow-sm">
+									<p class="border-b border-border-subtle bg-canvas px-2.5 py-1 text-[11px] font-medium text-ink-muted">
+										Cached staff — or click Add to verify any StaffID
+									</p>
+									{#each visibleStaffSuggestions as member}
+										<button
+											type="button"
+											onmousedown={(event) => {
+												event.preventDefault();
+												selectCachedStaff(member);
+											}}
+											class="flex w-full items-center justify-between gap-2 px-2.5 py-1.5 text-left text-[12px] hover:bg-navy-tint"
+										>
+											<span class="min-w-0">
+												<span class="font-mono font-semibold text-navy">{member.staff_id}</span>
+												{#if member.name}
+													<span class="ml-1.5 text-ink">{member.name}</span>
+												{/if}
+											</span>
+											{#if member.work_area}
+												<span class="shrink-0 text-[11px] text-ink-muted">
+													{member.work_area}
+												</span>
+											{/if}
+										</button>
+									{/each}
+								</div>
+							{/if}
+						</div>
+
+						{#if staffError}
+							<p role="alert" class="text-[12px] font-medium text-critical">
+								{staffError}
+							</p>
+						{/if}
+
+						{#if selectedStaff.length > 0}
+							<div class="flex flex-wrap gap-1.5 rounded-md border border-border bg-white p-2">
+								{#each selectedStaff as member}
+									<span class="inline-flex max-w-full items-center gap-1 rounded bg-navy-tint px-2 py-0.5 text-[12px] font-medium text-navy">
+										<span class="font-mono font-semibold">{member.staff_id}</span>
+										{#if member.name}
+											<span class="text-navy/80">— {member.name}</span>
+										{/if}
+										<button
+											type="button"
+											onclick={() => removeStaff(member.staff_id)}
+											aria-label={`Remove ${member.staff_id}`}
+											class="shrink-0 rounded p-0.5 text-navy hover:bg-navy/10"
+										>
+											<X class="h-3 w-3" strokeWidth={2} aria-hidden="true" />
+										</button>
+									</span>
+								{/each}
+							</div>
+						{:else}
+							<p class="text-[12px] text-ink-muted">
+								No individual staff selected.
+							</p>
 						{/if}
 					</div>
 				</div>

@@ -50,6 +50,8 @@ pub fn app(state: AppState) -> Router {
         .route("/api/admin/modules", get(admin_modules).post(save_module))
         .route("/api/admin/modules/{id}", get(admin_module))
         .route("/api/admin/modules/{id}/visible", post(set_module_visible))
+        .route("/api/admin/staff", get(admin_search_staff))
+        .route("/api/admin/staff/lookup", post(admin_lookup_staff))
         .route(
             "/api/admin/work-areas",
             get(admin_work_areas)
@@ -160,39 +162,48 @@ async fn record_exception(state: &AppState, staff_id: &str, kind: &str, message:
     }
 }
 
-async fn validate_staff(
-    State(state): State<AppState>,
-    Json(body): Json<StaffBody>,
-) -> Result<Json<ValidateResponse>, ApiError> {
-    let staff_id = clean_staff_id(&body.staff_id)?;
-    let employee = match lookup_configured_staff(&state, &staff_id).await {
+async fn resolve_employee(
+    state: &AppState,
+    staff_id: &str,
+    log_exceptions: bool,
+) -> Result<Employee, ApiError> {
+    match lookup_configured_staff(state, staff_id).await {
         Ok(Some(employee)) => {
             state
                 .db
                 .upsert_employee(&employee.staff_id, &employee.name, &employee.work_area)
                 .await?;
-            employee
+            Ok(employee)
         }
-        Ok(None) => return Err(ApiError::new(StatusCode::NOT_FOUND, "Unknown StaffID")),
+        Ok(None) => Err(ApiError::new(StatusCode::NOT_FOUND, "Unknown StaffID")),
         Err(IntegrationError::NotConfigured) => state
             .db
-            .get_employee(&staff_id)
+            .get_employee(staff_id)
             .await?
-            .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Unknown StaffID"))?,
+            .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Unknown StaffID")),
         Err(err) => {
-            let message = err.to_string();
-            record_exception(&state, &staff_id, "staff_validation", message).await;
-            if let Some(cached) = state.db.get_employee(&staff_id).await? {
-                cached
+            if log_exceptions {
+                record_exception(state, staff_id, "staff_validation", err.to_string()).await;
+            }
+            if let Some(cached) = state.db.get_employee(staff_id).await? {
+                Ok(cached)
             } else {
                 let status = match err {
                     IntegrationError::Rejected(_) => StatusCode::BAD_GATEWAY,
                     _ => StatusCode::SERVICE_UNAVAILABLE,
                 };
-                return Err(ApiError::new(status, "StaffID validation is unavailable"));
+                Err(ApiError::new(status, "StaffID validation is unavailable"))
             }
         }
-    };
+    }
+}
+
+async fn validate_staff(
+    State(state): State<AppState>,
+    Json(body): Json<StaffBody>,
+) -> Result<Json<ValidateResponse>, ApiError> {
+    let staff_id = clean_staff_id(&body.staff_id)?;
+    let employee = resolve_employee(&state, &staff_id, true).await?;
     let completions = state.db.completions_for_staff(&employee.staff_id).await?;
     Ok(Json(ValidateResponse {
         staff_id: employee.staff_id,
@@ -200,6 +211,35 @@ async fn validate_staff(
         work_area: employee.work_area,
         completions,
     }))
+}
+
+#[derive(Deserialize)]
+struct StaffSearchQuery {
+    q: Option<String>,
+}
+
+async fn admin_search_staff(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<StaffSearchQuery>,
+) -> Result<Json<Vec<Employee>>, ApiError> {
+    require_admin(&headers, &state.session_secret)?;
+    let matches = state
+        .db
+        .search_employees(query.q.as_deref().unwrap_or(""), 20)
+        .await?;
+    Ok(Json(matches))
+}
+
+async fn admin_lookup_staff(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<StaffBody>,
+) -> Result<Json<Employee>, ApiError> {
+    require_admin(&headers, &state.session_secret)?;
+    let staff_id = clean_staff_id(&body.staff_id)?;
+    let employee = resolve_employee(&state, &staff_id, false).await?;
+    Ok(Json(employee))
 }
 
 #[derive(Deserialize)]
@@ -311,16 +351,19 @@ async fn load_visible_module(
     if !module.visible && !admin {
         return Err(ApiError::new(StatusCode::NOT_FOUND, "Module not found"));
     }
-    if !module.work_areas.is_empty()
-        && !admin
-        && !module
-            .work_areas
-            .iter()
-            .any(|area| area.eq_ignore_ascii_case(&employee.work_area))
-    {
+    let open_to_all = module.work_areas.is_empty() && module.staff_ids.is_empty();
+    let matches_area = module
+        .work_areas
+        .iter()
+        .any(|area| area.eq_ignore_ascii_case(&employee.work_area));
+    let matches_staff = module
+        .staff_ids
+        .iter()
+        .any(|id| id.eq_ignore_ascii_case(&employee.staff_id));
+    if !admin && !open_to_all && !matches_area && !matches_staff {
         return Err(ApiError::new(
             StatusCode::FORBIDDEN,
-            "This module is for a different work area",
+            "This module is not assigned to you",
         ));
     }
     Ok((module, segments))
@@ -1178,6 +1221,8 @@ struct AdminModuleDetail {
     doc_id: String,
     title: String,
     work_areas: Vec<String>,
+    staff_ids: Vec<String>,
+    staff_members: Vec<Employee>,
     visible: bool,
     video_filename: String,
     segments: Vec<AdminSegment>,
@@ -1194,11 +1239,29 @@ async fn admin_module(
         .module_detail(id)
         .await?
         .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Module not found"))?;
+    let cached = state.db.get_employees_by_ids(&module.staff_ids).await?;
+    let staff_members: Vec<Employee> = module
+        .staff_ids
+        .iter()
+        .map(|id| {
+            cached
+                .iter()
+                .find(|emp| emp.staff_id.eq_ignore_ascii_case(id))
+                .cloned()
+                .unwrap_or_else(|| Employee {
+                    staff_id: id.clone(),
+                    name: String::new(),
+                    work_area: String::new(),
+                })
+        })
+        .collect();
     Ok(Json(AdminModuleDetail {
         id: module.id,
         doc_id: module.doc_id,
         title: module.title,
         work_areas: module.work_areas,
+        staff_ids: module.staff_ids,
+        staff_members,
         visible: module.visible,
         video_filename: module.video_filename,
         segments: segments
@@ -1228,6 +1291,8 @@ struct ModuleBody {
     title: String,
     #[serde(default)]
     work_areas: Vec<String>,
+    #[serde(default)]
+    staff_ids: Vec<String>,
     visible: bool,
     video_filename: String,
     segments: Vec<SegmentBody>,
@@ -1350,15 +1415,35 @@ fn draft_from(body: ModuleBody) -> Result<ModuleDraft, ApiError> {
             "Work area name must be 120 characters or fewer",
         ));
     }
+    let staff_ids = normalize_staff_ids(body.staff_ids)?;
     Ok(ModuleDraft {
         id: body.id,
         doc_id,
         title,
         work_areas,
+        staff_ids,
         visible: body.visible,
         video_filename: body.video_filename.trim().to_string(),
         segments,
     })
+}
+
+fn normalize_staff_ids(raw: Vec<String>) -> Result<Vec<String>, ApiError> {
+    let mut out: Vec<String> = Vec::new();
+    for item in raw {
+        if item.trim().is_empty() {
+            continue;
+        }
+        let cleaned = clean_staff_id(&item)?;
+        if !out
+            .iter()
+            .any(|existing| existing.eq_ignore_ascii_case(&cleaned))
+        {
+            out.push(cleaned);
+        }
+    }
+    out.sort_by_key(|a| a.to_ascii_lowercase());
+    Ok(out)
 }
 
 fn normalize_work_areas(raw: Vec<String>) -> Vec<String> {
@@ -1448,7 +1533,25 @@ async fn save_module(
     Json(body): Json<ModuleBody>,
 ) -> Result<Json<Value>, ApiError> {
     require_admin(&headers, &state.session_secret)?;
-    let draft = draft_from(body)?;
+    let mut draft = draft_from(body)?;
+    if !draft.staff_ids.is_empty() {
+        let mut canonical = Vec::with_capacity(draft.staff_ids.len());
+        for id in &draft.staff_ids {
+            let emp = if let Some(cached) = state.db.get_employee(id).await? {
+                cached
+            } else {
+                match resolve_employee(&state, id, false).await {
+                    Ok(emp) => emp,
+                    Err(err) if err.status == StatusCode::NOT_FOUND => {
+                        return Err(ApiError::bad(format!("Unknown StaffID: {id}")));
+                    }
+                    Err(err) => return Err(err),
+                }
+            };
+            canonical.push(emp.staff_id);
+        }
+        draft.staff_ids = normalize_staff_ids(canonical)?;
+    }
     match state.db.upsert_module(&draft).await {
         Ok(id) => Ok(Json(json!({ "id": id }))),
         Err(err) if is_unique(&err) => Err(ApiError::new(
@@ -1700,7 +1803,7 @@ mod tests {
 
     use super::{
         certificate_filename, chosen_indices_from, clean_staff_id, normalize_indices,
-        normalize_work_areas,
+        normalize_staff_ids, normalize_work_areas,
     };
 
     fn local_noon(year: i32, month: u32, day: u32) -> chrono::DateTime<Utc> {
@@ -1787,6 +1890,27 @@ mod tests {
         assert_eq!(chosen_indices_from(&answers, q1), vec![0, 2]);
         assert_eq!(chosen_indices_from(&answers, q2), vec![1]);
         assert!(chosen_indices_from(&answers, Uuid::new_v4()).is_empty());
+    }
+
+    #[test]
+    fn normalize_staff_ids_trims_dedupes_sorts_and_validates() {
+        assert_eq!(
+            normalize_staff_ids(vec![
+                " 2610 ".into(),
+                "".into(),
+                "  ".into(),
+                "ab-1".into(),
+                "AB-1".into(),
+                "1002".into(),
+            ])
+            .ok()
+            .expect("valid staff ids"),
+            vec!["1002".to_string(), "2610".to_string(), "ab-1".to_string()]
+        );
+        let err = normalize_staff_ids(vec!["bad id!".into()])
+            .err()
+            .expect("invalid char should fail");
+        assert_eq!(err.message, "StaffID has invalid characters");
     }
 
     #[test]
