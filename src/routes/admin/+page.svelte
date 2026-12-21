@@ -66,6 +66,10 @@
 	let staffEndpoint = $state("");
 	let staffKey = $state("");
 	let staffKeySet = $state(false);
+	let fileholdEnabled = $state(true);
+	let fileholdFolderPath = $state("Human Resources/Scanned Personnel Records/{StaffID}");
+	let fileholdSchema = $state("HR-WHS");
+	let savingFilehold = $state(false);
 	let maintenance = $state(false);
 	let forceBuild = $state(false);
 	let updating = $state(false);
@@ -84,6 +88,9 @@
 	let modalError = $state("");
 	let modalPending = $state(false);
 	let docId = $state("");
+	let docLookupPending = $state(false);
+	let docLookupError = $state("");
+	let docLookupMatched = $state("");
 	let title = $state("");
 	let availableWorkAreas = $state<string[]>([]);
 	let selectedWorkAreas = $state<string[]>([]);
@@ -405,12 +412,18 @@
 			staff_api_base: string;
 			staff_api_endpoint: string;
 			staff_api_key_set: boolean;
+			filehold_enabled: boolean;
+			filehold_folder_path: string;
+			filehold_schema: string;
 			maintenance: boolean;
 		}>("/api/admin/settings");
 		videoPath = settings.video_base_path;
 		staffBase = settings.staff_api_base;
 		staffEndpoint = settings.staff_api_endpoint;
 		staffKeySet = settings.staff_api_key_set;
+		fileholdEnabled = settings.filehold_enabled;
+		fileholdFolderPath = settings.filehold_folder_path;
+		fileholdSchema = settings.filehold_schema;
 		maintenance = settings.maintenance;
 		staffKey = "";
 		modules = await api<ModuleRow[]>("/api/admin/modules");
@@ -468,14 +481,74 @@
 			staffKeySet = saved.staff_api_key_set;
 			staffKey = "";
 			toast.push({
-				title: "Staff API saved",
-				subtitle: "Lookup settings updated on server.",
+				title: "Vision API saved",
+				subtitle: "Lookup and filing settings updated on server.",
 				tone: "compliant",
 			});
 		} catch (err) {
-			error = err instanceof Error ? err.message : "Could not save the Staff API";
+			error = err instanceof Error ? err.message : "Could not save the Vision API";
 		} finally {
 			savingStaffApi = false;
+		}
+	}
+
+	async function saveFileholdSettings(event: Event) {
+		event.preventDefault();
+		error = "";
+		savingFilehold = true;
+		try {
+			const saved = await api<{
+				filehold_enabled: boolean;
+				filehold_folder_path: string;
+				filehold_schema: string;
+			}>("/api/admin/settings", {
+				method: "PUT",
+				body: JSON.stringify({
+					filehold_enabled: fileholdEnabled,
+					filehold_folder_path: fileholdFolderPath,
+					filehold_schema: fileholdSchema,
+				}),
+			});
+			fileholdEnabled = saved.filehold_enabled;
+			fileholdFolderPath = saved.filehold_folder_path;
+			fileholdSchema = saved.filehold_schema;
+			toast.push({
+				title: "FileHold settings saved",
+				subtitle: fileholdEnabled
+					? `Filing to ${fileholdSchema}`
+					: "Certificate uploads paused.",
+				tone: "compliant",
+			});
+		} catch (err) {
+			error =
+				err instanceof Error ? err.message : "Could not save FileHold settings";
+		} finally {
+			savingFilehold = false;
+		}
+	}
+
+	async function lookupDocId() {
+		const raw = docId.trim();
+		if (!raw || docLookupPending) return;
+		docLookupError = "";
+		docLookupMatched = "";
+		docLookupPending = true;
+		try {
+			const result = await api<{ doc_id: string; name: string }>(
+				"/api/admin/swp/doc",
+				{
+					method: "POST",
+					body: JSON.stringify({ doc_id: raw }),
+				},
+			);
+			docId = result.doc_id;
+			title = result.name;
+			docLookupMatched = result.name;
+		} catch (err) {
+			docLookupError =
+				err instanceof Error ? err.message : "Could not look up DocID";
+		} finally {
+			docLookupPending = false;
 		}
 	}
 
@@ -601,6 +674,9 @@
 	function resetForm() {
 		editing = null;
 		docId = "";
+		docLookupPending = false;
+		docLookupError = "";
+		docLookupMatched = "";
 		title = "";
 		selectedWorkAreas = [];
 		workAreaPickerOpen = false;
@@ -651,6 +727,9 @@
 			}>(`/api/admin/modules/${item.id}`);
 			editing = detail.id;
 			docId = detail.doc_id;
+			docLookupPending = false;
+			docLookupError = "";
+			docLookupMatched = "";
 			title = detail.title;
 			selectedWorkAreas = [...detail.work_areas];
 			workAreaPickerOpen = false;
@@ -1142,9 +1221,9 @@
 						<form class="card-surface space-y-4 border-border p-5" onsubmit={saveStaffApi}>
 							<div class="flex items-start justify-between gap-2">
 								<div>
-									<h2 class="font-display text-[16px] font-semibold text-ink">Staff API</h2>
+									<h2 class="font-display text-[16px] font-semibold text-ink">Vision API</h2>
 									<p class="mt-0.5 text-[13px] text-ink-secondary">
-										Used to verify StaffIDs. Saved keys are not displayed again.
+										Powers StaffID verification, SWP DocID lookup, and FileHold PDF filing. Saved keys are not displayed again.
 									</p>
 								</div>
 								{#if staffKeySet}
@@ -1198,7 +1277,69 @@
 								class="btn btn-primary h-[36px] px-4 text-[12px]"
 							>
 								<Save class="h-3.5 w-3.5" strokeWidth={2} aria-hidden="true" />
-								<span>{savingStaffApi ? "Saving…" : "Save Staff API"}</span>
+								<span>{savingStaffApi ? "Saving…" : "Save Vision API"}</span>
+							</button>
+						</form>
+
+						<form class="card-surface space-y-4 border-border p-5 lg:col-span-2" onsubmit={saveFileholdSettings}>
+							<div class="flex flex-wrap items-start justify-between gap-2">
+								<div>
+									<h2 class="font-display text-[16px] font-semibold text-ink">FileHold PDF Filing</h2>
+									<p class="mt-0.5 text-[13px] text-ink-secondary">
+										Files completed certificates to FileHold via <code class="font-mono text-[12px]">AddFileHoldDocument</code> using the saved Vision API key.
+									</p>
+								</div>
+								{#if !staffKeySet}
+									<StatusBadge tone="warning" label="Needs Vision Key" />
+								{:else if fileholdEnabled}
+									<StatusBadge tone="compliant" label="Active" />
+								{:else}
+									<StatusBadge tone="pending" label="Paused" />
+								{/if}
+							</div>
+
+							<label class="flex cursor-pointer items-center gap-2.5 rounded-md border border-border-subtle bg-canvas px-3.5 py-2.5 text-[13px] font-semibold text-ink">
+								<input
+									type="checkbox"
+									bind:checked={fileholdEnabled}
+									class="h-4 w-4 accent-navy"
+								/>
+								<span>Upload completion certificates to FileHold</span>
+							</label>
+
+							<div class="grid grid-cols-1 gap-4 lg:grid-cols-2">
+								<div>
+									<label for="fh-folder" class="mb-1 block text-[12px] font-semibold text-ink">
+										Folder Path Template
+									</label>
+									<input
+										id="fh-folder"
+										type="text"
+										bind:value={fileholdFolderPath}
+										class="field-input h-[40px] font-mono text-[13px]"
+									/>
+								</div>
+
+								<div>
+									<label for="fh-schema" class="mb-1 block text-[12px] font-semibold text-ink">
+										Schema Name
+									</label>
+									<input
+										id="fh-schema"
+										type="text"
+										bind:value={fileholdSchema}
+										class="field-input h-[40px] font-mono text-[13px]"
+									/>
+								</div>
+							</div>
+
+							<button
+								type="submit"
+								disabled={savingFilehold}
+								class="btn btn-primary h-[36px] px-4 text-[12px]"
+							>
+								<Save class="h-3.5 w-3.5" strokeWidth={2} aria-hidden="true" />
+								<span>{savingFilehold ? "Saving…" : "Save FileHold Settings"}</span>
 							</button>
 						</form>
 					</div>
@@ -1342,12 +1483,44 @@
 						<label for="m-docid" class="mb-1 block text-[12px] font-semibold text-ink">
 							DocID
 						</label>
-						<input
-							id="m-docid"
-							type="text"
-							bind:value={docId}
-							class="field-input h-[40px] font-mono text-[13px]"
-						/>
+						<div class="flex items-center gap-2">
+							<input
+								id="m-docid"
+								type="text"
+								bind:value={docId}
+								oninput={() => {
+									docLookupError = "";
+									docLookupMatched = "";
+								}}
+								onkeydown={(event) => {
+									if (event.key === "Enter") {
+										event.preventDefault();
+										void lookupDocId();
+									}
+								}}
+								class="field-input h-[40px] flex-1 font-mono text-[13px]"
+							/>
+							<button
+								type="button"
+								disabled={docLookupPending || !docId.trim()}
+								onclick={() => void lookupDocId()}
+								class="btn btn-secondary h-[40px] shrink-0 px-3 text-[12px]"
+							>
+								{#if docLookupPending}
+									<Loader2 class="h-3.5 w-3.5 animate-spin" strokeWidth={2} aria-hidden="true" />
+								{/if}
+								<span>{docLookupPending ? "Checking…" : "Lookup"}</span>
+							</button>
+						</div>
+						{#if docLookupMatched}
+							<p class="mt-1 text-[12px] font-medium text-compliant">
+								Matched SWP: {docLookupMatched}
+							</p>
+						{:else if docLookupError}
+							<p role="alert" class="mt-1 text-[12px] font-medium text-critical">
+								{docLookupError}
+							</p>
+						{/if}
 					</div>
 
 					<div>

@@ -15,8 +15,10 @@ use uuid::Uuid;
 use crate::auth::{self, admin_credentials_ok};
 use crate::db::Db;
 use crate::integrations::{
-    check_api_key, check_base_url, check_endpoint, IntegrationError, Integrations, StaffApi,
-    DEFAULT_STAFF_API_BASE, DEFAULT_STAFF_ENDPOINT,
+    build_swp_filehold_document, check_api_key, check_base_url, check_endpoint,
+    check_filehold_folder_template, check_filehold_schema, IntegrationError, Integrations,
+    StaffApi, DEFAULT_FILEHOLD_FOLDER, DEFAULT_FILEHOLD_SCHEMA, DEFAULT_STAFF_API_BASE,
+    DEFAULT_STAFF_ENDPOINT,
 };
 use crate::models::*;
 use crate::update::{self, UpdateReport};
@@ -52,6 +54,7 @@ pub fn app(state: AppState) -> Router {
         .route("/api/admin/modules/{id}/visible", post(set_module_visible))
         .route("/api/admin/staff", get(admin_search_staff))
         .route("/api/admin/staff/lookup", post(admin_lookup_staff))
+        .route("/api/admin/swp/doc", post(admin_lookup_swp_doc))
         .route(
             "/api/admin/work-areas",
             get(admin_work_areas)
@@ -240,6 +243,104 @@ async fn admin_lookup_staff(
     let staff_id = clean_staff_id(&body.staff_id)?;
     let employee = resolve_employee(&state, &staff_id, false).await?;
     Ok(Json(employee))
+}
+
+#[derive(Deserialize)]
+struct DocLookupBody {
+    doc_id: String,
+}
+
+async fn admin_lookup_swp_doc(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<DocLookupBody>,
+) -> Result<Json<Value>, ApiError> {
+    require_admin(&headers, &state.session_secret)?;
+    let doc_id = body.doc_id.trim();
+    if doc_id.is_empty() {
+        return Err(ApiError::bad("Enter a DocID"));
+    }
+    if doc_id.chars().count() > 120 {
+        return Err(ApiError::bad("DocID must be 120 characters or fewer"));
+    }
+    let api = configured_vision_api(&state).await.map_err(|err| match err {
+        IntegrationError::NotConfigured => ApiError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Vision API key is not configured",
+        ),
+        _ => ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "SWP lookup is unavailable"),
+    })?;
+    match state.integrations.lookup_swp_doc(&api, doc_id).await {
+        Ok(Some(name)) => Ok(Json(json!({ "doc_id": doc_id, "name": name }))),
+        Ok(None) => Err(ApiError::new(StatusCode::NOT_FOUND, "Unknown DocID in SWP")),
+        Err(IntegrationError::NotConfigured) => Err(ApiError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Vision API key is not configured",
+        )),
+        Err(IntegrationError::Rejected(msg)) => {
+            let message = if msg.trim().is_empty() {
+                "SWP lookup was rejected".to_string()
+            } else {
+                msg
+            };
+            Err(ApiError::new(StatusCode::BAD_GATEWAY, message))
+        }
+        Err(IntegrationError::Unavailable(_)) => Err(ApiError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "SWP lookup is unavailable",
+        )),
+    }
+}
+
+async fn upload_certificate_to_filehold(
+    state: &AppState,
+    employee: &Employee,
+    module_title: &str,
+    doc_id: &str,
+    completed_at: chrono::DateTime<chrono::Utc>,
+    pdf: &[u8],
+) -> Result<String, (IntegrationError, Value)> {
+    let enabled = state
+        .db
+        .get_setting("filehold_enabled")
+        .await
+        .map_err(|err| (IntegrationError::Unavailable(err.to_string()), Value::Null))?;
+    if enabled.as_deref() == Some("0") {
+        return Err((IntegrationError::NotConfigured, Value::Null));
+    }
+    let api = configured_vision_api(state)
+        .await
+        .map_err(|err| (err, Value::Null))?;
+    let folder_template = state
+        .db
+        .get_setting("filehold_folder_path")
+        .await
+        .map_err(|err| (IntegrationError::Unavailable(err.to_string()), Value::Null))?
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| DEFAULT_FILEHOLD_FOLDER.to_string());
+    let schema = state
+        .db
+        .get_setting("filehold_schema")
+        .await
+        .map_err(|err| (IntegrationError::Unavailable(err.to_string()), Value::Null))?
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| DEFAULT_FILEHOLD_SCHEMA.to_string());
+    let archive_filename = certificate_filename(&employee.staff_id, module_title, doc_id, completed_at);
+    let doc = build_swp_filehold_document(
+        &folder_template,
+        &schema,
+        employee,
+        module_title,
+        doc_id,
+        &archive_filename,
+        completed_at,
+    )
+    .map_err(|err| (err, Value::Null))?;
+    state
+        .integrations
+        .upload_filehold_document(&api, &doc, pdf)
+        .await
+        .map_err(|err| (err, doc.metadata_value))
 }
 
 #[derive(Deserialize)]
@@ -989,31 +1090,22 @@ async fn complete_module(
         }
     }
 
-    let metadata = json!({
-        "DocumentSchema": "HR-WHS",
-        "EmployeeID": staff_id,
-        "DocID": module.doc_id,
-        "StaffName": employee.name,
-        "ModuleTitle": module.title,
-        "CompletedAt": completed,
-    });
-    let filename = certificate_filename(
-        &staff_id,
+    match upload_certificate_to_filehold(
+        &state,
+        &employee,
         &module.title,
         &module.doc_id,
         record.completed_at,
-    );
-    match state
-        .integrations
-        .upload_pdf(&filename, &pdf, &metadata)
-        .await
+        &pdf,
+    )
+    .await
     {
         Ok(id) => {
             filehold_status = "ok".to_string();
             filehold_id = Some(id);
         }
-        Err(IntegrationError::NotConfigured) => {}
-        Err(err) => {
+        Err((IntegrationError::NotConfigured, _)) => {}
+        Err((err, metadata)) => {
             filehold_status = "failed".to_string();
             let message = err.to_string();
             let id = state
@@ -1140,31 +1232,34 @@ async fn retry_exception(
                 Some((module, _)) => module.title,
                 None => exception
                     .detail
-                    .get("ModuleTitle")
+                    .get("Document Description")
+                    .or_else(|| exception.detail.get("ModuleTitle"))
                     .and_then(Value::as_str)
                     .map(str::trim)
                     .filter(|title| !title.is_empty())
                     .map(str::to_string)
                     .unwrap_or_else(|| completion.doc_id.clone()),
             };
-            let metadata = json!({
-                "DocumentSchema": "HR-WHS",
-                "EmployeeID": completion.staff_id,
-                "DocID": completion.doc_id,
-                "ModuleTitle": module_title,
-                "CompletedAt": completion.completed_at.to_rfc3339(),
-            });
-            let filename = certificate_filename(
-                &completion.staff_id,
+            let employee = state
+                .db
+                .get_employee(&completion.staff_id)
+                .await?
+                .unwrap_or_else(|| Employee {
+                    staff_id: completion.staff_id.clone(),
+                    name: String::new(),
+                    work_area: String::new(),
+                });
+            upload_certificate_to_filehold(
+                &state,
+                &employee,
                 &module_title,
                 &completion.doc_id,
                 completion.completed_at,
-            );
-            state
-                .integrations
-                .upload_pdf(&filename, &completion.pdf, &metadata)
-                .await
-                .map(Some)
+                &completion.pdf,
+            )
+            .await
+            .map(Some)
+            .map_err(|(err, _)| err)
         }
         _ => return Err(ApiError::bad("This exception cannot be retried")),
     };
@@ -1637,6 +1732,9 @@ struct SettingsBody {
     staff_api_base: Option<String>,
     staff_api_endpoint: Option<String>,
     staff_api_key: Option<String>,
+    filehold_enabled: Option<bool>,
+    filehold_folder_path: Option<String>,
+    filehold_schema: Option<String>,
 }
 
 async fn put_settings(
@@ -1648,7 +1746,10 @@ async fn put_settings(
     let touches_staff = body.staff_api_base.is_some()
         || body.staff_api_endpoint.is_some()
         || body.staff_api_key.is_some();
-    if body.video_base_path.is_none() && !touches_staff {
+    let touches_filehold = body.filehold_enabled.is_some()
+        || body.filehold_folder_path.is_some()
+        || body.filehold_schema.is_some();
+    if body.video_base_path.is_none() && !touches_staff && !touches_filehold {
         return Err(ApiError::bad("Nothing to save"));
     }
     if let Some(path) = body.video_base_path.as_deref() {
@@ -1662,11 +1763,24 @@ async fn put_settings(
             .write()
             .unwrap_or_else(|err| err.into_inner()) = PathBuf::from(path);
     }
-    if body.staff_api_base.is_some()
-        || body.staff_api_endpoint.is_some()
-        || body.staff_api_key.is_some()
-    {
+    if touches_staff {
         save_staff_api(&state, &body).await?;
+    }
+    if let Some(enabled) = body.filehold_enabled {
+        state
+            .db
+            .set_setting("filehold_enabled", if enabled { "1" } else { "0" })
+            .await?;
+    }
+    if let Some(folder) = body.filehold_folder_path.as_deref() {
+        let checked = check_filehold_folder_template(folder)
+            .map_err(|err| ApiError::bad(err.to_string()))?;
+        state.db.set_setting("filehold_folder_path", &checked).await?;
+    }
+    if let Some(schema) = body.filehold_schema.as_deref() {
+        let checked =
+            check_filehold_schema(schema).map_err(|err| ApiError::bad(err.to_string()))?;
+        state.db.set_setting("filehold_schema", &checked).await?;
     }
     Ok(Json(public_settings(&state).await?))
 }
@@ -1695,12 +1809,28 @@ async fn public_settings(state: &AppState) -> Result<Value, ApiError> {
         .get_setting("staff_api_key")
         .await?
         .is_some_and(|value| !value.is_empty());
+    let filehold_enabled = state.db.get_setting("filehold_enabled").await?.as_deref() != Some("0");
+    let filehold_folder_path = state
+        .db
+        .get_setting("filehold_folder_path")
+        .await?
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| DEFAULT_FILEHOLD_FOLDER.to_string());
+    let filehold_schema = state
+        .db
+        .get_setting("filehold_schema")
+        .await?
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| DEFAULT_FILEHOLD_SCHEMA.to_string());
     let maintenance = maintenance_on(state).await?;
     Ok(json!({
         "video_base_path": path,
         "staff_api_base": base,
         "staff_api_endpoint": endpoint,
         "staff_api_key_set": key_set,
+        "filehold_enabled": filehold_enabled,
+        "filehold_folder_path": filehold_folder_path,
+        "filehold_schema": filehold_schema,
         "maintenance": maintenance,
     }))
 }
@@ -1741,10 +1871,7 @@ async fn save_staff_api(state: &AppState, body: &SettingsBody) -> Result<(), Api
     Ok(())
 }
 
-async fn lookup_configured_staff(
-    state: &AppState,
-    staff_id: &str,
-) -> Result<Option<crate::models::Employee>, IntegrationError> {
+async fn configured_vision_api(state: &AppState) -> Result<StaffApi, IntegrationError> {
     let key = match state.db.get_setting("staff_api_key").await {
         Ok(Some(value)) if !value.is_empty() => value,
         Ok(_) => return Err(IntegrationError::NotConfigured),
@@ -1764,17 +1891,19 @@ async fn lookup_configured_staff(
         .map_err(|err| IntegrationError::Unavailable(err.to_string()))?
         .filter(|value| !value.trim().is_empty())
         .unwrap_or_else(|| DEFAULT_STAFF_ENDPOINT.to_string());
-    state
-        .integrations
-        .lookup_staff(
-            &StaffApi {
-                base,
-                endpoint,
-                key,
-            },
-            staff_id,
-        )
-        .await
+    Ok(StaffApi {
+        base,
+        endpoint,
+        key,
+    })
+}
+
+async fn lookup_configured_staff(
+    state: &AppState,
+    staff_id: &str,
+) -> Result<Option<crate::models::Employee>, IntegrationError> {
+    let api = configured_vision_api(state).await?;
+    state.integrations.lookup_staff(&api, staff_id).await
 }
 
 async fn stream_video(
