@@ -46,7 +46,7 @@
 
 {#if open}
 	<div
-		class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-[2px]"
+		class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-2.5 sm:p-4 backdrop-blur-[2px]"
 		role="dialog"
 		aria-modal="true"
 		aria-labelledby="tm-modal-title"
@@ -62,7 +62,7 @@
 		<div
 			bind:this={panelEl}
 			tabindex="-1"
-			class={`relative z-10 flex w-full ${maxWidth} max-h-[92vh] flex-col overflow-hidden rounded-xl border border-border bg-surface shadow-[0_25px_50px_-12px_rgba(2,22,61,0.25)] outline-none`}
+			class={`relative z-10 flex w-full ${maxWidth} max-h-[94vh] flex-col overflow-hidden rounded-xl border border-border bg-surface shadow-[0_25px_50px_-12px_rgba(2,22,61,0.25)] outline-none`}
 			style="animation: tm-modal-in 200ms var(--ease-out) forwards; transform-origin: center;"
 		>
 			<header class="flex items-center justify-between gap-4 bg-navy px-5 py-3.5 text-white">

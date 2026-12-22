@@ -2004,7 +2004,7 @@
 	<Modal
 		open={modalOpen}
 		title={editing ? `Edit Module · ${docId || "Module"}` : "Create Training Module"}
-		maxWidth="max-w-6xl"
+		maxWidth="max-w-[min(96vw,1560px)] lg:h-[min(90vh,880px)]"
 		bodyClass="flex-1 min-h-0 overflow-y-auto p-0 lg:flex lg:flex-col lg:overflow-hidden"
 		onclose={() => {
 			modalOpen = false;
@@ -2017,24 +2017,32 @@
 			onsubmit={saveModule}
 		>
 			{#if modalError}
-				<div class="shrink-0 px-5 pt-4">
+				<div class="shrink-0 px-5 pt-3">
 					<div
 						role="alert"
 						tabindex="-1"
-						class="rounded-md border border-critical-border bg-critical-bg px-3.5 py-2.5 text-[13px] font-medium text-critical"
+						class="rounded-md border border-critical-border bg-critical-bg px-3.5 py-2 text-[13px] font-medium text-critical"
 					>
 						{modalError}
 					</div>
 				</div>
 			{/if}
 
-			<div class="grid grid-cols-1 lg:min-h-0 lg:flex-1 lg:grid-cols-[380px_1fr]">
-				<!-- Left Pane: Module Details & Work Area Allocation -->
-				<div class="space-y-4 border-b border-border-subtle bg-canvas/40 p-5 lg:overflow-y-auto lg:border-b-0 lg:border-r">
+			<!-- Region A: Compact Top Details & Sync Band -->
+			<div class="shrink-0 space-y-2.5 border-b border-border bg-canvas/60 px-5 py-3">
+				<div class="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-[240px_1fr_1.15fr]">
+					<!-- DocID -->
 					<div>
-						<label for="m-docid" class="mb-1 block text-[12px] font-semibold text-ink">
-							DocID
-						</label>
+						<div class="mb-1 flex items-center justify-between gap-2">
+							<label for="m-docid" class="text-[12px] font-semibold text-ink">
+								DocID
+							</label>
+							{#if lifetimeMonths !== null}
+								<span class="inline-flex items-center rounded-full border border-navy-tint-border bg-navy-tint px-2 py-0.5 text-[10px] font-semibold text-navy tabular-nums">
+									Renews: {lifetimeMonths} mo
+								</span>
+							{/if}
+						</div>
 						<div class="flex items-center gap-2">
 							<input
 								id="m-docid"
@@ -2051,13 +2059,13 @@
 										void lookupDocId();
 									}
 								}}
-								class="field-input h-[40px] flex-1 font-mono text-[13px]"
+								class="field-input h-[36px] flex-1 font-mono text-[13px]"
 							/>
 							<button
 								type="button"
 								disabled={docLookupPending || !docId.trim()}
 								onclick={() => void lookupDocId()}
-								class="btn btn-secondary h-[40px] shrink-0 px-3 text-[12px]"
+								class="btn btn-secondary h-[36px] shrink-0 px-3 text-[12px]"
 							>
 								{#if docLookupPending}
 									<Loader2 class="h-3.5 w-3.5 animate-spin" strokeWidth={2} aria-hidden="true" />
@@ -2066,21 +2074,17 @@
 							</button>
 						</div>
 						{#if docLookupMatched}
-							<p class="mt-1 text-[12px] font-medium text-compliant">
+							<p class="mt-1 text-[11px] font-medium text-compliant">
 								Matched SWP: {docLookupMatched}
 							</p>
 						{:else if docLookupError}
-							<p role="alert" class="mt-1 text-[12px] font-medium text-critical">
+							<p role="alert" class="mt-1 text-[11px] font-medium text-critical">
 								{docLookupError}
-							</p>
-						{/if}
-						{#if lifetimeMonths !== null}
-							<p class="mt-1.5 inline-flex items-center rounded-full border border-navy-tint-border bg-navy-tint px-2.5 py-0.5 text-[11px] font-semibold text-navy">
-								SWP Renewal: Every {lifetimeMonths} {lifetimeMonths === 1 ? "month" : "months"}
 							</p>
 						{/if}
 					</div>
 
+					<!-- Module Title -->
 					<div>
 						<label for="m-title" class="mb-1 block text-[12px] font-semibold text-ink">
 							Module Title
@@ -2089,13 +2093,14 @@
 							id="m-title"
 							type="text"
 							bind:value={title}
-							class="field-input h-[40px] text-[13px]"
+							class="field-input h-[36px] text-[13px]"
 						/>
 					</div>
 
-					<div class="space-y-2">
-						<div class="flex items-center justify-between gap-2">
-							<label for="m-file" class="block text-[12px] font-semibold text-ink">
+					<!-- Video File (MP4) -->
+					<div class="relative md:col-span-2 xl:col-span-1">
+						<div class="mb-1 flex items-center justify-between gap-2">
+							<label for="m-file" class="text-[12px] font-semibold text-ink">
 								Video File (MP4)
 							</label>
 							<button
@@ -2113,19 +2118,19 @@
 							</button>
 						</div>
 
-						<div class="flex min-h-[40px] items-center justify-between gap-2 rounded-md border border-border bg-white px-3 py-1.5">
+						<div class="flex min-h-[36px] items-center justify-between gap-2 rounded-md border border-border bg-white px-2.5 py-1">
 							<button
 								type="button"
 								onclick={() => (videoPickerOpen = !videoPickerOpen)}
 								class="min-w-0 flex-1 text-left"
 							>
 								{#if filename.trim()}
-									<span class="block font-mono text-[13px] text-ink [overflow-wrap:anywhere]">
+									<span class="font-mono text-[12px] text-ink [overflow-wrap:anywhere]">
 										{filename}
 									</span>
 									{#if selectedVideoEntry}
-										<span class="block font-mono text-[11px] text-ink-muted tabular-nums">
-											{formatBytes(selectedVideoEntry.size_bytes)}
+										<span class="ml-1.5 whitespace-nowrap font-mono text-[11px] text-ink-muted tabular-nums">
+											({formatBytes(selectedVideoEntry.size_bytes)})
 										</span>
 									{/if}
 								{:else}
@@ -2138,7 +2143,7 @@
 								type="button"
 								onclick={() => (videoPickerOpen = !videoPickerOpen)}
 								aria-expanded={videoPickerOpen}
-								class="inline-flex shrink-0 items-center gap-1 rounded px-2 py-1 text-[12px] font-semibold text-navy hover:bg-navy-tint"
+								class="inline-flex shrink-0 items-center gap-1 rounded px-2 py-0.5 text-[12px] font-semibold text-navy hover:bg-navy-tint"
 							>
 								<span>{videoPickerOpen ? "Done" : "Select"}</span>
 								<ChevronDown
@@ -2150,7 +2155,7 @@
 						</div>
 
 						{#if videoPickerOpen && videoFolderAvailable}
-							<div class="space-y-2.5 rounded-lg border border-border bg-surface p-3">
+							<div class="absolute top-full right-0 left-0 z-30 mt-1.5 space-y-2 rounded-lg border border-border bg-surface p-2.5 shadow-lg">
 								<input
 									type="text"
 									bind:value={videoQuery}
@@ -2168,7 +2173,7 @@
 											: "No matching .mp4 files."}
 									</p>
 								{:else}
-									<div class="max-h-56 space-y-1 overflow-y-auto pr-1">
+									<div class="max-h-60 space-y-1 overflow-y-auto pr-1">
 										{#each filteredVideos as video (video.filename)}
 											{@const active = video.filename === filename}
 											<button
@@ -2198,144 +2203,148 @@
 						{/if}
 
 						{#if !videoFolderAvailable}
-							<p role="alert" class="text-[12px] font-medium text-warning">
+							<p role="alert" class="mt-1 text-[11px] font-medium text-warning">
 								{videoFolderError || "Video folder is unavailable."} You can enter a filename manually until the folder is back online.
 							</p>
 							<input
 								id="m-file"
 								type="text"
 								bind:value={filename}
-								class="field-input h-[40px] font-mono text-[13px]"
+								class="field-input mt-1 h-[36px] font-mono text-[13px]"
 							/>
 						{:else if selectedVideoMissing}
-							<p role="alert" class="text-[12px] font-medium text-warning">
+							<p role="alert" class="mt-1 text-[11px] font-medium text-warning">
 								Not found in current video folder — choose an available file below.
 							</p>
 						{/if}
 
 						{#if videoFolderAvailable && skippedMp4s.length > 0}
-							<p class="text-[11px] text-ink-muted">
+							<p class="mt-1 text-[11px] text-ink-muted">
 								{skippedMp4s.length} .mp4 {skippedMp4s.length === 1 ? "file" : "files"} hidden because filename has spaces or special characters.
 							</p>
 						{/if}
 					</div>
+				</div>
 
-					<label class="flex h-[40px] cursor-pointer items-center gap-2 rounded-md border border-border-subtle bg-surface px-3 text-[13px] font-semibold text-ink">
+				<!-- Row 2: Inline Delivery & External Sync Bar -->
+				<div class="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-md border border-border-subtle bg-surface px-3 py-2">
+					<label class="inline-flex cursor-pointer items-center gap-2 text-[12px] font-semibold text-ink">
 						<input type="checkbox" bind:checked={visible} class="h-4 w-4 accent-navy" />
 						<span>Visible in Staff Catalog</span>
 					</label>
 
-					<div class="space-y-2.5 rounded-md border border-border-subtle bg-surface p-3">
-						<p class="text-[11px] font-semibold uppercase tracking-[0.05em] text-ink-muted">
-							External Sync
-						</p>
-						<div class="space-y-1">
-							<span class="block text-[12px] font-semibold text-ink">
-								FileHold PDF Filing
-							</span>
-							<div
-								role="group"
-								aria-label="FileHold PDF Filing"
-								class="grid grid-cols-[1fr_auto_auto] gap-1 rounded-md border border-border bg-canvas p-0.5"
-							>
-								<button
-									type="button"
-									aria-pressed={moduleFileholdOverride === "global"}
-									onclick={() => (moduleFileholdOverride = "global")}
-									class={`cursor-pointer rounded px-2 py-1 text-[11px] font-semibold transition-colors ${
-										moduleFileholdOverride === "global"
-											? "border border-navy-tint-border bg-navy-tint text-navy shadow-[0_1px_1px_rgba(15,23,42,0.05)]"
-											: "border border-transparent text-ink-secondary hover:text-ink"
-									}`}
-								>
-									Follow global ({fileholdEnabled ? "On" : "Off"})
-								</button>
-								<button
-									type="button"
-									aria-pressed={moduleFileholdOverride === "on"}
-									onclick={() => (moduleFileholdOverride = "on")}
-									class={`cursor-pointer rounded px-2.5 py-1 text-[11px] font-semibold transition-colors ${
-										moduleFileholdOverride === "on"
-											? "border border-compliant-border bg-compliant-bg text-compliant shadow-[0_1px_1px_rgba(15,23,42,0.05)]"
-											: "border border-transparent text-ink-secondary hover:text-ink"
-									}`}
-								>
-									On
-								</button>
-								<button
-									type="button"
-									aria-pressed={moduleFileholdOverride === "off"}
-									onclick={() => (moduleFileholdOverride = "off")}
-									class={`cursor-pointer rounded px-2.5 py-1 text-[11px] font-semibold transition-colors ${
-										moduleFileholdOverride === "off"
-											? "border border-border bg-surface-alt text-ink shadow-[0_1px_1px_rgba(15,23,42,0.05)]"
-											: "border border-transparent text-ink-secondary hover:text-ink"
-									}`}
-								>
-									Off
-								</button>
-							</div>
-						</div>
+					<span aria-hidden="true" class="hidden h-5 w-px bg-border-subtle md:block"></span>
 
-						<div class="space-y-1">
-							<span class="block text-[12px] font-semibold text-ink">
-								SWP Completion Write-Back
-							</span>
-							<div
-								role="group"
-								aria-label="SWP Completion Write-Back"
-								class="grid grid-cols-[1fr_auto_auto] gap-1 rounded-md border border-border bg-canvas p-0.5"
+					<div class="flex flex-wrap items-center gap-2">
+						<span class="text-[12px] font-semibold text-ink">FileHold</span>
+						<div
+							role="group"
+							aria-label="FileHold PDF Filing"
+							class="inline-flex items-center gap-0.5 rounded-md border border-border bg-canvas p-0.5"
+						>
+							<button
+								type="button"
+								aria-pressed={moduleFileholdOverride === "global"}
+								onclick={() => (moduleFileholdOverride = "global")}
+								class={`cursor-pointer rounded px-2 py-1 text-[11px] font-semibold transition-colors ${
+									moduleFileholdOverride === "global"
+										? "border border-navy-tint-border bg-navy-tint text-navy shadow-[0_1px_1px_rgba(15,23,42,0.05)]"
+										: "border border-transparent text-ink-secondary hover:text-ink"
+								}`}
 							>
-								<button
-									type="button"
-									aria-pressed={moduleSwpOverride === "global"}
-									onclick={() => (moduleSwpOverride = "global")}
-									class={`cursor-pointer rounded px-2 py-1 text-[11px] font-semibold transition-colors ${
-										moduleSwpOverride === "global"
-											? "border border-navy-tint-border bg-navy-tint text-navy shadow-[0_1px_1px_rgba(15,23,42,0.05)]"
-											: "border border-transparent text-ink-secondary hover:text-ink"
-									}`}
-								>
-									Follow global ({swpSyncEnabled ? "On" : "Off"})
-								</button>
-								<button
-									type="button"
-									aria-pressed={moduleSwpOverride === "on"}
-									onclick={() => (moduleSwpOverride = "on")}
-									class={`cursor-pointer rounded px-2.5 py-1 text-[11px] font-semibold transition-colors ${
-										moduleSwpOverride === "on"
-											? "border border-compliant-border bg-compliant-bg text-compliant shadow-[0_1px_1px_rgba(15,23,42,0.05)]"
-											: "border border-transparent text-ink-secondary hover:text-ink"
-									}`}
-								>
-									On
-								</button>
-								<button
-									type="button"
-									aria-pressed={moduleSwpOverride === "off"}
-									onclick={() => (moduleSwpOverride = "off")}
-									class={`cursor-pointer rounded px-2.5 py-1 text-[11px] font-semibold transition-colors ${
-										moduleSwpOverride === "off"
-											? "border border-border bg-surface-alt text-ink shadow-[0_1px_1px_rgba(15,23,42,0.05)]"
-											: "border border-transparent text-ink-secondary hover:text-ink"
-									}`}
-								>
-									Off
-								</button>
-							</div>
+								Follow global ({fileholdEnabled ? "On" : "Off"})
+							</button>
+							<button
+								type="button"
+								aria-pressed={moduleFileholdOverride === "on"}
+								onclick={() => (moduleFileholdOverride = "on")}
+								class={`cursor-pointer rounded px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+									moduleFileholdOverride === "on"
+										? "border border-compliant-border bg-compliant-bg text-compliant shadow-[0_1px_1px_rgba(15,23,42,0.05)]"
+										: "border border-transparent text-ink-secondary hover:text-ink"
+								}`}
+							>
+								On
+							</button>
+							<button
+								type="button"
+								aria-pressed={moduleFileholdOverride === "off"}
+								onclick={() => (moduleFileholdOverride = "off")}
+								class={`cursor-pointer rounded px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+									moduleFileholdOverride === "off"
+										? "border border-border bg-surface-alt text-ink shadow-[0_1px_1px_rgba(15,23,42,0.05)]"
+										: "border border-transparent text-ink-secondary hover:text-ink"
+								}`}
+							>
+								Off
+							</button>
 						</div>
 					</div>
 
-					<div class="rounded-md border border-navy-tint-border bg-navy-tint px-3 py-2">
-						<p class="text-[11px] font-semibold uppercase tracking-[0.05em] text-navy/80">
-							Allocation Access
-						</p>
-						<p class="mt-0.5 text-[13px] font-semibold text-navy">
+					<span aria-hidden="true" class="hidden h-5 w-px bg-border-subtle md:block"></span>
+
+					<div class="flex flex-wrap items-center gap-2">
+						<span class="text-[12px] font-semibold text-ink">SWP Write-Back</span>
+						<div
+							role="group"
+							aria-label="SWP Completion Write-Back"
+							class="inline-flex items-center gap-0.5 rounded-md border border-border bg-canvas p-0.5"
+						>
+							<button
+								type="button"
+								aria-pressed={moduleSwpOverride === "global"}
+								onclick={() => (moduleSwpOverride = "global")}
+								class={`cursor-pointer rounded px-2 py-1 text-[11px] font-semibold transition-colors ${
+									moduleSwpOverride === "global"
+										? "border border-navy-tint-border bg-navy-tint text-navy shadow-[0_1px_1px_rgba(15,23,42,0.05)]"
+										: "border border-transparent text-ink-secondary hover:text-ink"
+								}`}
+							>
+								Follow global ({swpSyncEnabled ? "On" : "Off"})
+							</button>
+							<button
+								type="button"
+								aria-pressed={moduleSwpOverride === "on"}
+								onclick={() => (moduleSwpOverride = "on")}
+								class={`cursor-pointer rounded px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+									moduleSwpOverride === "on"
+										? "border border-compliant-border bg-compliant-bg text-compliant shadow-[0_1px_1px_rgba(15,23,42,0.05)]"
+										: "border border-transparent text-ink-secondary hover:text-ink"
+								}`}
+							>
+								On
+							</button>
+							<button
+								type="button"
+								aria-pressed={moduleSwpOverride === "off"}
+								onclick={() => (moduleSwpOverride = "off")}
+								class={`cursor-pointer rounded px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+									moduleSwpOverride === "off"
+										? "border border-border bg-surface-alt text-ink shadow-[0_1px_1px_rgba(15,23,42,0.05)]"
+										: "border border-transparent text-ink-secondary hover:text-ink"
+								}`}
+							>
+								Off
+							</button>
+						</div>
+					</div>
+				</div>
+			</div>
+
+			<!-- Region B: Two-Column Split -->
+			<div class="grid grid-cols-1 lg:min-h-0 lg:flex-1 lg:grid-cols-[340px_1fr] xl:grid-cols-[380px_1fr]">
+				<!-- Left Pane: Allocation ONLY -->
+				<div class="space-y-3.5 border-b border-border-subtle bg-canvas/30 p-4 lg:overflow-y-auto lg:border-b-0 lg:border-r">
+					<div class="flex items-center justify-between gap-2">
+						<h3 class="font-display text-[13px] font-semibold text-ink">
+							Allocation
+						</h3>
+						<span class="rounded-full border border-navy-tint-border bg-navy-tint px-2.5 py-0.5 text-[11px] font-semibold text-navy">
 							{allocationSummary}
-						</p>
+						</span>
 					</div>
 
-					<div class="space-y-2 pt-1">
+					<div class="space-y-2">
 						<div class="flex items-center justify-between gap-2">
 							<span class="block text-[12px] font-semibold text-ink">
 								Work Areas
@@ -2415,7 +2424,7 @@
 										No matching work areas. Add one below.
 									</p>
 								{:else}
-									<div class="grid max-h-56 grid-cols-1 gap-1 overflow-y-auto pr-1">
+									<div class="grid max-h-52 grid-cols-1 gap-1 overflow-y-auto pr-1">
 										{#each filteredWorkAreas as area}
 											{@const checked = hasWorkArea(area)}
 											<div
@@ -2540,7 +2549,7 @@
 							</div>
 
 							{#if staffDropdownOpen && visibleStaffSuggestions.length > 0}
-								<div class="mt-1 max-h-48 overflow-y-auto rounded-md border border-border bg-surface shadow-sm">
+								<div class="mt-1 max-h-44 overflow-y-auto rounded-md border border-border bg-surface shadow-sm">
 									<p class="border-b border-border-subtle bg-canvas px-2.5 py-1 text-[11px] font-medium text-ink-muted">
 										Cached staff — or click Add to verify any StaffID
 									</p>
@@ -2604,7 +2613,7 @@
 				</div>
 
 				<!-- Right Pane: Segments & Quiz Checkpoints -->
-				<div class="space-y-3 p-5 lg:overflow-y-auto">
+				<div class="space-y-3 p-4 lg:overflow-y-auto">
 					<div class="flex flex-wrap items-center justify-between gap-2">
 						<div class="flex flex-wrap items-center gap-2">
 							<h3 class="font-display text-[14px] font-semibold text-ink">
@@ -2641,187 +2650,199 @@
 						</div>
 					{/if}
 
-					{#each segments as segment, sIndex}
-						<fieldset class="space-y-3 rounded-lg border border-border bg-canvas p-3.5">
-							<div class="flex items-center justify-between gap-2">
-								<legend class="text-[12px] font-bold uppercase tracking-[0.04em] text-navy">
-									Segment {sIndex + 1}
-								</legend>
-								<button
-									type="button"
-									onclick={() => segments.splice(sIndex, 1)}
-									aria-label={`Remove segment ${sIndex + 1}`}
-									class="btn btn-ghost h-7 px-2 text-[11px] text-critical"
-								>
-									<Trash2 class="h-3.5 w-3.5" strokeWidth={2} aria-hidden="true" />
-									<span>Remove</span>
-								</button>
-							</div>
+					<div class={`grid grid-cols-1 gap-3 ${segments.length >= 2 ? "xl:grid-cols-2 items-start" : ""}`}>
+						{#each segments as segment, sIndex}
+							<fieldset class="space-y-2.5 rounded-lg border border-border bg-canvas p-3">
+								<div class="flex items-center justify-between gap-2">
+									<legend class="text-[12px] font-bold uppercase tracking-[0.04em] text-navy">
+										Segment {sIndex + 1}
+									</legend>
+									<button
+										type="button"
+										onclick={() => segments.splice(sIndex, 1)}
+										aria-label={`Remove segment ${sIndex + 1}`}
+										class="btn btn-ghost h-7 px-2 text-[11px] text-critical"
+									>
+										<Trash2 class="h-3.5 w-3.5" strokeWidth={2} aria-hidden="true" />
+										<span>Remove</span>
+									</button>
+								</div>
 
-							<div class="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
-								<div class="sm:col-span-1">
-									<label for={`seg-title-${sIndex}`} class="mb-1 block text-[11px] font-semibold text-ink-secondary">
-										Title
-									</label>
-									<input
-										id={`seg-title-${sIndex}`}
-										type="text"
-										bind:value={segment.title}
-										class="field-input h-[36px] text-[13px]"
-									/>
-								</div>
-								<div>
-									<div class="mb-1 flex items-baseline justify-between gap-2">
-										<label for={`seg-start-${sIndex}`} class="text-[11px] font-semibold text-ink-secondary">
-											Start (s)
+								<div class="grid grid-cols-1 gap-2 sm:grid-cols-[1fr_104px_104px]">
+									<div>
+										<label for={`seg-title-${sIndex}`} class="mb-1 block text-[11px] font-semibold text-ink-secondary">
+											Title
 										</label>
-										<span class="font-mono text-[11px] text-ink-muted tabular-nums">
-											{formatTime(Number(segment.start_seconds))}
-										</span>
+										<input
+											id={`seg-title-${sIndex}`}
+											type="text"
+											bind:value={segment.title}
+											class="field-input h-[34px] text-[13px]"
+										/>
 									</div>
-									<input
-										id={`seg-start-${sIndex}`}
-										type="number"
-										step="0.1"
-										bind:value={segment.start_seconds}
-										class="field-input h-[36px] font-mono text-[13px]"
-									/>
-									<p class="mt-1 text-[11px] text-ink-muted">Rewind point on fail</p>
-								</div>
-								<div>
-									<div class="mb-1 flex items-baseline justify-between gap-2">
-										<label for={`seg-cp-${sIndex}`} class="text-[11px] font-semibold text-ink-secondary">
-											Checkpoint (s)
-										</label>
-										<span class="font-mono text-[11px] text-ink-muted tabular-nums">
-											{formatTime(Number(segment.gate_seconds))}
-										</span>
-									</div>
-									<input
-										id={`seg-cp-${sIndex}`}
-										type="number"
-										step="0.1"
-										bind:value={segment.gate_seconds}
-										class="field-input h-[36px] font-mono text-[13px]"
-									/>
-									<p class="mt-1 text-[11px] text-ink-muted">Pause &amp; open quiz</p>
-								</div>
-							</div>
-
-							<div class="space-y-2 border-t border-border-subtle pt-2.5">
-								{#each segment.questions as question, qIndex}
-									{@const correctCount = question.correct_indices.length}
-									<div class="space-y-2.5 rounded-md border border-border-subtle bg-surface p-3">
-										<div class="flex flex-wrap items-center justify-between gap-2">
-											<div class="flex items-center gap-2">
-												<span class="text-[11px] font-semibold text-ink-muted">
-													Question {qIndex + 1}
-												</span>
-												{#if correctCount === 0}
-													<span class="rounded-full border border-critical-border bg-critical-bg px-2 py-0.5 text-[11px] font-semibold text-critical">
-														Mark at least 1 correct
-													</span>
-												{:else if correctCount === 1}
-													<span class="rounded-full border border-border-subtle bg-surface-alt px-2 py-0.5 text-[11px] font-medium text-ink-secondary">
-														Single choice
-													</span>
-												{:else}
-													<span class="rounded-full border border-navy-tint-border bg-navy-tint px-2 py-0.5 text-[11px] font-semibold text-navy tabular-nums">
-														Multi-select · {correctCount} correct
-													</span>
-												{/if}
-											</div>
-											{#if segment.questions.length > 1}
-												<button
-													type="button"
-													onclick={() => segment.questions.splice(qIndex, 1)}
-													class="text-[11px] font-semibold text-critical hover:underline"
-												>
-													Remove
-												</button>
-											{/if}
-										</div>
-										<div>
-											<label for={`q-p-${sIndex}-${qIndex}`} class="mb-1 block text-[11px] font-semibold text-ink-secondary">
-												Prompt
+									<div>
+										<div class="mb-1 flex items-baseline justify-between gap-1">
+											<label
+												for={`seg-start-${sIndex}`}
+												title="Rewind point on fail"
+												class="text-[11px] font-semibold text-ink-secondary"
+											>
+												Start (s)
 											</label>
-											<input
-												id={`q-p-${sIndex}-${qIndex}`}
-												type="text"
-												bind:value={question.prompt}
-												class="field-input h-[36px] text-[13px]"
-											/>
+											<span class="font-mono text-[10px] text-ink-muted tabular-nums">
+												{formatTime(Number(segment.start_seconds))}
+											</span>
 										</div>
-										<div class="space-y-1.5">
-											<p class="text-[11px] font-semibold text-ink-secondary">
-												Choices (check all correct answers)
-											</p>
-											{#each question.choices as _, cIndex}
-												{@const isCorrect = question.correct_indices.includes(cIndex)}
+										<input
+											id={`seg-start-${sIndex}`}
+											type="number"
+											step="0.1"
+											title="Rewind point on fail"
+											bind:value={segment.start_seconds}
+											class="field-input h-[34px] font-mono text-[13px]"
+										/>
+									</div>
+									<div>
+										<div class="mb-1 flex items-baseline justify-between gap-1">
+											<label
+												for={`seg-cp-${sIndex}`}
+												title="Pause and open quiz"
+												class="text-[11px] font-semibold text-ink-secondary"
+											>
+												Gate (s)
+											</label>
+											<span class="font-mono text-[10px] text-ink-muted tabular-nums">
+												{formatTime(Number(segment.gate_seconds))}
+											</span>
+										</div>
+										<input
+											id={`seg-cp-${sIndex}`}
+											type="number"
+											step="0.1"
+											title="Pause and open quiz"
+											bind:value={segment.gate_seconds}
+											class="field-input h-[34px] font-mono text-[13px]"
+										/>
+									</div>
+								</div>
+
+								<div class="space-y-2 border-t border-border-subtle pt-2">
+									{#each segment.questions as question, qIndex}
+										{@const correctCount = question.correct_indices.length}
+										<div class="space-y-2 rounded-md border border-border-subtle bg-surface p-2.5">
+											<div class="flex flex-wrap items-center justify-between gap-2">
 												<div class="flex items-center gap-2">
-													<label
-														class={`inline-flex h-[36px] shrink-0 cursor-pointer items-center gap-1.5 rounded-md border px-2.5 text-[11px] font-semibold transition-[background-color,border-color,color,transform] duration-150 ease-[var(--ease-out)] active:scale-[0.97] focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-navy ${
-															isCorrect
-																? "border-compliant-border bg-compliant-bg text-compliant"
-																: "border-border bg-surface text-ink-secondary hover:bg-surface-alt"
-														}`}
-													>
-														<input
-															type="checkbox"
-															checked={isCorrect}
-															onchange={() => toggleCorrectChoice(question, cIndex)}
-															class="sr-only"
-														/>
-														<span
-															aria-hidden="true"
-															class={`flex h-4 w-4 shrink-0 items-center justify-center rounded border transition-colors duration-150 ease-[var(--ease-out)] ${
-																isCorrect
-																	? "border-compliant bg-compliant text-white"
-																	: "border-border bg-white text-transparent"
-															}`}
-														>
-															<Check class="h-3 w-3" strokeWidth={2.75} />
+													<span class="text-[11px] font-semibold text-ink-muted">
+														Question {qIndex + 1}
+													</span>
+													{#if correctCount === 0}
+														<span class="rounded-full border border-critical-border bg-critical-bg px-2 py-0.5 text-[11px] font-semibold text-critical">
+															Mark at least 1 correct
 														</span>
-														<span>Correct</span>
-													</label>
-													<input
-														id={`q-c-${sIndex}-${qIndex}-${cIndex}`}
-														type="text"
-														bind:value={question.choices[cIndex]}
-														aria-label={`Choice ${cIndex + 1}`}
-														class="field-input h-[36px] min-w-0 flex-1 text-[13px]"
-													/>
-													{#if question.choices.length > 2}
-														<button
-															type="button"
-															onclick={() => removeChoice(question, cIndex)}
-															class="btn btn-ghost h-[36px] shrink-0 px-2 text-[11px] text-critical"
-														>
-															Remove
-														</button>
+													{:else if correctCount === 1}
+														<span class="rounded-full border border-border-subtle bg-surface-alt px-2 py-0.5 text-[11px] font-medium text-ink-secondary">
+															Single choice
+														</span>
+													{:else}
+														<span class="rounded-full border border-navy-tint-border bg-navy-tint px-2 py-0.5 text-[11px] font-semibold text-navy tabular-nums">
+															Multi-select · {correctCount} correct
+														</span>
 													{/if}
 												</div>
-											{/each}
-											<button
-												type="button"
-												onclick={() => addChoice(question)}
-												class="text-[12px] font-semibold text-navy-light hover:underline"
-											>
-												+ Add Choice
-											</button>
+												{#if segment.questions.length > 1}
+													<button
+														type="button"
+														onclick={() => segment.questions.splice(qIndex, 1)}
+														class="text-[11px] font-semibold text-critical hover:underline"
+													>
+														Remove
+													</button>
+												{/if}
+											</div>
+											<div>
+												<label for={`q-p-${sIndex}-${qIndex}`} class="mb-1 block text-[11px] font-semibold text-ink-secondary">
+													Prompt
+												</label>
+												<input
+													id={`q-p-${sIndex}-${qIndex}`}
+													type="text"
+													bind:value={question.prompt}
+													class="field-input h-[34px] text-[13px]"
+												/>
+											</div>
+											<div class="space-y-1.5">
+												<p class="text-[11px] font-semibold text-ink-secondary">
+													Choices (check all correct answers)
+												</p>
+												{#each question.choices as _, cIndex}
+													{@const isCorrect = question.correct_indices.includes(cIndex)}
+													<div class="flex items-center gap-1.5">
+														<label
+															class={`inline-flex h-[32px] shrink-0 cursor-pointer items-center gap-1.5 rounded-md border px-2 text-[11px] font-semibold transition-[background-color,border-color,color,transform] duration-150 ease-[var(--ease-out)] active:scale-[0.97] focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-navy ${
+																isCorrect
+																	? "border-compliant-border bg-compliant-bg text-compliant"
+																	: "border-border bg-surface text-ink-secondary hover:bg-surface-alt"
+															}`}
+														>
+															<input
+																type="checkbox"
+																checked={isCorrect}
+																onchange={() => toggleCorrectChoice(question, cIndex)}
+																class="sr-only"
+															/>
+															<span
+																aria-hidden="true"
+																class={`flex h-4 w-4 shrink-0 items-center justify-center rounded border transition-colors duration-150 ease-[var(--ease-out)] ${
+																	isCorrect
+																		? "border-compliant bg-compliant text-white"
+																		: "border-border bg-white text-transparent"
+																}`}
+															>
+																<Check class="h-3 w-3" strokeWidth={2.75} />
+															</span>
+															<span>Correct</span>
+														</label>
+														<input
+															id={`q-c-${sIndex}-${qIndex}-${cIndex}`}
+															type="text"
+															bind:value={question.choices[cIndex]}
+															aria-label={`Choice ${cIndex + 1}`}
+															class="field-input h-[32px] min-w-0 flex-1 text-[13px]"
+														/>
+														{#if question.choices.length > 2}
+															<button
+																type="button"
+																onclick={() => removeChoice(question, cIndex)}
+																aria-label="Remove choice"
+																title="Remove choice"
+																class="btn btn-ghost h-[32px] w-[32px] shrink-0 p-0 text-critical"
+															>
+																<X class="h-3.5 w-3.5" strokeWidth={2} aria-hidden="true" />
+															</button>
+														{/if}
+													</div>
+												{/each}
+												<button
+													type="button"
+													onclick={() => addChoice(question)}
+													class="text-[11px] font-semibold text-navy-light hover:underline"
+												>
+													+ Add Choice
+												</button>
+											</div>
 										</div>
-									</div>
-								{/each}
-								<button
-									type="button"
-									onclick={() => segment.questions.push(blankQuestion())}
-									class="text-[12px] font-semibold text-navy-light hover:underline"
-								>
-									+ Add Question
-								</button>
-							</div>
-						</fieldset>
-					{/each}
+									{/each}
+									<button
+										type="button"
+										onclick={() => segment.questions.push(blankQuestion())}
+										class="text-[11px] font-semibold text-navy-light hover:underline"
+									>
+										+ Add Question
+									</button>
+								</div>
+							</fieldset>
+						{/each}
+					</div>
 				</div>
 			</div>
 		</form>
