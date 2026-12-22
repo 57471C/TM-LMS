@@ -7,6 +7,8 @@
 		Check,
 		Info,
 		Loader2,
+		Maximize2,
+		Minimize2,
 		Pause,
 		Play,
 		RotateCcw,
@@ -26,6 +28,8 @@
 	let noticeTone = $state<"info" | "compliant" | "critical">("info");
 	let pending = $state(false);
 	let quizOpen = $state(false);
+	let largePlayer = $state(false);
+	let returningToVideo = $state(false);
 	let paused = $state(true);
 	let picks = $state<Record<string, number[]>>({});
 	let questionErrors = $state<Record<string, string>>({});
@@ -64,12 +68,30 @@
 		return Math.min(maxWatched, gateLimit);
 	}
 
+	const PLAYER_SIZE_KEY = "tm-lms-player-large";
+
+	function togglePlayerSize() {
+		largePlayer = !largePlayer;
+		try {
+			localStorage.setItem(PLAYER_SIZE_KEY, largePlayer ? "1" : "0");
+		} catch {}
+	}
+
+	function closeQuiz() {
+		if (quizOpen) returningToVideo = true;
+		quizOpen = false;
+	}
+
 	function openQuiz() {
 		if (!active || quizOpen) return;
 		quizOpen = true;
 		picks = {};
 		questionErrors = {};
 		videoEl?.pause();
+		if (typeof window !== "undefined" && window.scrollY > 80) {
+			const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+			window.scrollTo({ top: 0, behavior: reduced ? "auto" : "smooth" });
+		}
 	}
 
 	function selectSingle(questionId: string, index: number) {
@@ -116,6 +138,9 @@
 	}
 
 	onMount(() => {
+		try {
+			largePlayer = localStorage.getItem(PLAYER_SIZE_KEY) === "1";
+		} catch {}
 		void boot();
 	});
 
@@ -279,7 +304,7 @@
 				maxWatched = result.restart_at_seconds;
 				lastPlaybackTime = result.restart_at_seconds;
 				current = result.restart_at_seconds;
-				quizOpen = false;
+				closeQuiz();
 				void api("/api/progress", {
 					method: "POST",
 					body: JSON.stringify({
@@ -304,7 +329,7 @@
 				result.segment_result === "tick"
 					? "Checkpoint passed. Continuing playback."
 					: "Not passed. This checkpoint is marked with a cross. The video can continue.";
-			quizOpen = false;
+			closeQuiz();
 			if (videoEl) {
 				const nextTime = Math.min(videoEl.duration || checkpointAt, checkpointAt + 0.05);
 				maxWatched = Math.max(maxWatched, nextTime);
@@ -326,7 +351,7 @@
 		pending = true;
 		error = "";
 		notice = "";
-		quizOpen = false;
+		closeQuiz();
 		try {
 			play = await api<PlayState>(`/api/modules/${moduleId}/start`, {
 				method: "POST",
@@ -393,11 +418,11 @@
 	</div>
 </header>
 
-<main class="mx-auto max-w-3xl px-4 py-6">
+<main class="mx-auto max-w-6xl px-4 py-6">
 	{#if error}
 		<div
 			role="alert"
-			class="card-surface flex flex-wrap items-center justify-between gap-4 border-critical-border bg-critical-bg p-5"
+			class="card-surface mx-auto flex w-full max-w-3xl flex-wrap items-center justify-between gap-4 border-critical-border bg-critical-bg p-5"
 		>
 			<div>
 				<p class="text-[15px] font-semibold text-critical">Unable to open training module</p>
@@ -406,7 +431,7 @@
 			<a href="/" class="btn btn-secondary h-[44px] px-4 text-[14px]">Back to Modules</a>
 		</div>
 	{:else if !play}
-		<div class="space-y-4">
+		<div class="mx-auto w-full max-w-3xl space-y-4">
 			<div class="card-surface p-4">
 				<div class="skeleton aspect-video w-full rounded-lg"></div>
 				<div class="mt-4 flex gap-2">
@@ -418,7 +443,7 @@
 	{:else}
 		<div class="space-y-5">
 			{#if play.can_seek}
-				<div class="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-info-border border-l-[3px] border-l-navy bg-info-bg px-4 py-3 text-[14px] text-info">
+				<div class="mx-auto flex w-full max-w-3xl flex-wrap items-center justify-between gap-3 rounded-lg border border-info-border border-l-[3px] border-l-navy bg-info-bg px-4 py-3 text-[14px] text-info">
 					<span class="inline-flex items-center gap-2">
 						<Info class="h-4 w-4 shrink-0" strokeWidth={2} aria-hidden="true" />
 						<span>Admin seek is active. Checkpoint blocking is disabled for this session.</span>
@@ -435,15 +460,36 @@
 				</div>
 			{/if}
 
+			{#if notice}
+				<div
+					role="alert"
+					class={`mx-auto w-full max-w-3xl rounded-lg border px-4 py-3 text-[14px] font-medium ${
+						noticeTone === "compliant"
+							? "border-compliant-border bg-compliant-bg text-compliant"
+							: noticeTone === "critical"
+								? "border-critical-border bg-critical-bg text-critical"
+								: "border-info-border bg-info-bg text-info"
+					}`}
+				>
+					{notice}
+				</div>
+			{/if}
+
 			<!-- Video Stage -->
-			<section class="card-surface border-border p-4 space-y-4">
+			<section
+				class={`card-surface mx-auto w-full border-border p-4 space-y-4 ${largePlayer ? "max-w-6xl" : "max-w-3xl"} ${returningToVideo ? "video-return" : ""}`}
+				class:hidden={quizOpen && !!active}
+				onanimationend={() => {
+					returningToVideo = false;
+				}}
+			>
 				<div class="overflow-hidden rounded-lg bg-black">
 					<video
 						bind:this={videoEl}
 						src={play.video_url}
 						playsinline
 						preload="metadata"
-						class="aspect-video w-full bg-black"
+						class="aspect-video max-h-[calc(100dvh-230px)] min-h-[180px] w-full bg-black object-contain"
 						onloadedmetadata={onLoaded}
 						ontimeupdate={onTime}
 						onseeking={clampPlayback}
@@ -463,7 +509,7 @@
 					<div class="relative flex items-center">
 						<input
 							aria-label="Video playback position"
-							class="h-2 w-full cursor-pointer accent-navy"
+							class="h-8 w-full cursor-pointer accent-navy"
 							type="range"
 							min="0"
 							max={duration || 0}
@@ -515,32 +561,35 @@
 						</button>
 					</div>
 
-					<span class="font-mono text-[13px] text-ink-secondary tabular-nums">
-						{formatTime(current)} / {formatTime(duration)}
-					</span>
+					<div class="flex flex-wrap items-center gap-2.5">
+						<span class="font-mono text-[13px] text-ink-secondary tabular-nums">
+							{formatTime(current)} / {formatTime(duration)}
+						</span>
+						<button
+							type="button"
+							onclick={togglePlayerSize}
+							aria-pressed={largePlayer}
+							class={`btn btn-secondary hidden h-[44px] px-3.5 text-[14px] md:inline-flex ${
+								largePlayer ? "border-navy-tint-border bg-navy-tint text-navy" : ""
+							}`}
+						>
+							{#if largePlayer}
+								<Minimize2 class="h-4 w-4" strokeWidth={2} aria-hidden="true" />
+								<span>Standard Size</span>
+							{:else}
+								<Maximize2 class="h-4 w-4" strokeWidth={2} aria-hidden="true" />
+								<span>Increase Player Size</span>
+							{/if}
+						</button>
+					</div>
 				</div>
 			</section>
-
-			{#if notice}
-				<div
-					role="alert"
-					class={`rounded-lg border px-4 py-3 text-[14px] font-medium ${
-						noticeTone === "compliant"
-							? "border-compliant-border bg-compliant-bg text-compliant"
-							: noticeTone === "critical"
-								? "border-critical-border bg-critical-bg text-critical"
-								: "border-info-border bg-info-bg text-info"
-					}`}
-				>
-					{notice}
-				</div>
-			{/if}
 
 			<!-- Quiz Checkpoint Card -->
 			{#if quizOpen && active}
 				<form
 					style="overscroll-behavior: contain;"
-					class="card-surface space-y-5 border-2 border-navy p-5 sm:p-6 shadow-[0_2px_6px_rgba(4,36,100,0.12)]"
+					class="card-surface quiz-enter mx-auto w-full max-w-3xl space-y-5 border-2 border-navy p-5 sm:p-6 shadow-[0_2px_6px_rgba(4,36,100,0.12)]"
 					onsubmit={(event) => {
 						event.preventDefault();
 						void submitQuiz();
@@ -663,7 +712,7 @@
 							{#if play.can_seek}
 								<button
 									type="button"
-									onclick={() => (quizOpen = false)}
+									onclick={closeQuiz}
 									class="btn btn-secondary h-[44px] px-4 text-[14px]"
 								>
 									Close
@@ -687,7 +736,7 @@
 			{/if}
 
 			<!-- Segment Progress List -->
-			<section class="card-surface p-5 space-y-3">
+			<section class="card-surface mx-auto w-full max-w-3xl p-5 space-y-3">
 				<h2 class="font-display text-[16px] font-semibold text-ink">Module Checkpoints</h2>
 				{#if play.segments.length === 0}
 					<p class="text-[14px] text-ink-secondary">No checkpoints configured for this module.</p>
@@ -741,9 +790,48 @@
 </main>
 
 <style>
+	@keyframes quizEnter {
+		from {
+			opacity: 0;
+			transform: translateY(6px) scale(0.985);
+		}
+		to {
+			opacity: 1;
+			transform: translateY(0) scale(1);
+		}
+	}
+
+	@keyframes videoReturn {
+		from {
+			opacity: 0;
+		}
+		to {
+			opacity: 1;
+		}
+	}
+
+	.quiz-enter {
+		animation: quizEnter 200ms var(--ease-out) both;
+	}
+
+	.video-return {
+		animation: videoReturn 150ms var(--ease-out) both;
+	}
+
 	@media (hover: hover) and (pointer: fine) {
 		.quiz-choice:not(.quiz-choice-selected):hover {
 			background-color: var(--color-surface-alt);
+		}
+	}
+
+	@media (prefers-reduced-motion: reduce) {
+		.quiz-enter,
+		.video-return {
+			animation: videoReturn 150ms ease both;
+		}
+
+		.quiz-choice:active {
+			transform: none;
 		}
 	}
 </style>

@@ -25,6 +25,7 @@
 	import Modal from "$lib/components/Modal.svelte";
 	import StatusBadge from "$lib/components/StatusBadge.svelte";
 	import { api } from "$lib/http";
+	import { formatTime } from "$lib/player";
 	import { toast } from "$lib/toast.svelte";
 
 	type ModuleRow = {
@@ -411,11 +412,12 @@
 		return { prompt: "", choices: ["", ""], correct_indices: [0] };
 	}
 
-	function blankSegment(): DraftSegment {
+	function blankSegment(startSeconds = 0): DraftSegment {
+		const start = Number.isFinite(startSeconds) && startSeconds >= 0 ? startSeconds : 0;
 		return {
 			title: "",
-			start_seconds: 0,
-			gate_seconds: 1,
+			start_seconds: start,
+			gate_seconds: start + 1,
 			questions: [blankQuestion()],
 		};
 	}
@@ -2429,7 +2431,11 @@
 						</div>
 						<button
 							type="button"
-							onclick={() => segments.push(blankSegment())}
+							onclick={() => {
+								const prev = segments[segments.length - 1];
+								const prevGate = prev ? Number(prev.gate_seconds) : 0;
+								segments.push(blankSegment(Number.isFinite(prevGate) && prevGate >= 0 ? prevGate : 0));
+							}}
 							class="btn btn-secondary h-[32px] px-2.5 text-[12px]"
 						>
 							<Plus class="h-3.5 w-3.5" strokeWidth={2} aria-hidden="true" />
@@ -2469,9 +2475,14 @@
 									/>
 								</div>
 								<div>
-									<label for={`seg-start-${sIndex}`} class="mb-1 block text-[11px] font-semibold text-ink-secondary">
-										Start (s)
-									</label>
+									<div class="mb-1 flex items-baseline justify-between gap-2">
+										<label for={`seg-start-${sIndex}`} class="text-[11px] font-semibold text-ink-secondary">
+											Start (s)
+										</label>
+										<span class="font-mono text-[11px] text-ink-muted tabular-nums">
+											{formatTime(Number(segment.start_seconds))}
+										</span>
+									</div>
 									<input
 										id={`seg-start-${sIndex}`}
 										type="number"
@@ -2479,11 +2490,17 @@
 										bind:value={segment.start_seconds}
 										class="field-input h-[36px] font-mono text-[13px]"
 									/>
+									<p class="mt-1 text-[11px] text-ink-muted">Rewind point on fail</p>
 								</div>
 								<div>
-									<label for={`seg-cp-${sIndex}`} class="mb-1 block text-[11px] font-semibold text-ink-secondary">
-										Checkpoint (s)
-									</label>
+									<div class="mb-1 flex items-baseline justify-between gap-2">
+										<label for={`seg-cp-${sIndex}`} class="text-[11px] font-semibold text-ink-secondary">
+											Checkpoint (s)
+										</label>
+										<span class="font-mono text-[11px] text-ink-muted tabular-nums">
+											{formatTime(Number(segment.gate_seconds))}
+										</span>
+									</div>
 									<input
 										id={`seg-cp-${sIndex}`}
 										type="number"
@@ -2491,6 +2508,7 @@
 										bind:value={segment.gate_seconds}
 										class="field-input h-[36px] font-mono text-[13px]"
 									/>
+									<p class="mt-1 text-[11px] text-ink-muted">Pause &amp; open quiz</p>
 								</div>
 							</div>
 
