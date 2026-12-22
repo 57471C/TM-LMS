@@ -312,7 +312,7 @@ impl Db {
         let client = self.pool.get().await?;
         let Some(row) = client
             .query_opt(
-                "SELECT id, doc_id, title, work_areas, staff_ids, lifetime_months, visible, video_filename FROM modules WHERE id = $1",
+                "SELECT id, doc_id, title, work_areas, staff_ids, lifetime_months, filehold_enabled, swp_sync_enabled, visible, video_filename FROM modules WHERE id = $1",
                 &[&id],
             )
             .await?
@@ -749,7 +749,7 @@ impl Db {
         let client = self.pool.get().await?;
         let rows = client
             .query(
-                "SELECT id, doc_id, title, work_areas, staff_ids, lifetime_months, visible, video_filename
+                "SELECT id, doc_id, title, work_areas, staff_ids, lifetime_months, filehold_enabled, swp_sync_enabled, visible, video_filename
                  FROM modules ORDER BY title",
                 &[],
             )
@@ -762,14 +762,16 @@ impl Db {
         let tx = client.transaction().await?;
         let id = draft.id.unwrap_or_else(Uuid::new_v4);
         tx.execute(
-            "INSERT INTO modules (id, doc_id, title, work_areas, staff_ids, lifetime_months, visible, video_filename)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+            "INSERT INTO modules (id, doc_id, title, work_areas, staff_ids, lifetime_months, filehold_enabled, swp_sync_enabled, visible, video_filename)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
              ON CONFLICT (id) DO UPDATE SET
                 doc_id = EXCLUDED.doc_id,
                 title = EXCLUDED.title,
                 work_areas = EXCLUDED.work_areas,
                 staff_ids = EXCLUDED.staff_ids,
                 lifetime_months = EXCLUDED.lifetime_months,
+                filehold_enabled = EXCLUDED.filehold_enabled,
+                swp_sync_enabled = EXCLUDED.swp_sync_enabled,
                 visible = EXCLUDED.visible,
                 video_filename = EXCLUDED.video_filename",
             &[
@@ -779,6 +781,8 @@ impl Db {
                 &draft.work_areas,
                 &draft.staff_ids,
                 &draft.lifetime_months,
+                &draft.filehold_enabled,
+                &draft.swp_sync_enabled,
                 &draft.visible,
                 &draft.video_filename,
             ],
@@ -1024,6 +1028,8 @@ fn module_from(row: &Row) -> Module {
         work_areas: row.get("work_areas"),
         staff_ids: row.get("staff_ids"),
         lifetime_months: row.get("lifetime_months"),
+        filehold_enabled: row.get("filehold_enabled"),
+        swp_sync_enabled: row.get("swp_sync_enabled"),
         visible: row.get("visible"),
         video_filename: row.get("video_filename"),
     }

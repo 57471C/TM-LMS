@@ -42,6 +42,8 @@ pub struct Module {
     pub work_areas: Vec<String>,
     pub staff_ids: Vec<String>,
     pub lifetime_months: Option<i32>,
+    pub filehold_enabled: Option<bool>,
+    pub swp_sync_enabled: Option<bool>,
     pub visible: bool,
     pub video_filename: String,
 }
@@ -150,6 +152,8 @@ pub struct ModuleDraft {
     pub work_areas: Vec<String>,
     pub staff_ids: Vec<String>,
     pub lifetime_months: Option<i32>,
+    pub filehold_enabled: Option<bool>,
+    pub swp_sync_enabled: Option<bool>,
     pub visible: bool,
     pub video_filename: String,
     pub segments: Vec<NewSegment>,

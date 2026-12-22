@@ -35,9 +35,12 @@
 		work_areas: string[];
 		staff_ids: string[];
 		lifetime_months?: number | null;
+		filehold_enabled?: boolean | null;
+		swp_sync_enabled?: boolean | null;
 		visible: boolean;
 		video_filename: string;
 	};
+	type SyncOverride = "global" | "on" | "off";
 	type VideoFile = {
 		filename: string;
 		size_bytes: number;
@@ -156,6 +159,8 @@
 	let videoPickerOpen = $state(false);
 	let videoQuery = $state("");
 	let visible = $state(true);
+	let moduleFileholdOverride = $state<SyncOverride>("global");
+	let moduleSwpOverride = $state<SyncOverride>("global");
 	let editing = $state<string | null>(null);
 	let segments = $state<DraftSegment[]>([blankSegment()]);
 
@@ -165,6 +170,7 @@
 	const visibleModulesCount = $derived(
 		modules.filter((item) => item.visible).length,
 	);
+	const moduleById = $derived(new Map(modules.map((item) => [item.id, item])));
 	const tabTitle = $derived.by(() => {
 		if (activeTab === "records") return "Completion Records";
 		if (activeTab === "exceptions") return "External Sync Exceptions";
@@ -235,6 +241,43 @@
 			(member) => !selected.has(member.staff_id.toLowerCase()),
 		);
 	});
+
+	function overrideFromBool(value: boolean | null | undefined): SyncOverride {
+		if (value === true) return "on";
+		if (value === false) return "off";
+		return "global";
+	}
+
+	function overrideToBool(value: SyncOverride): boolean | null {
+		if (value === "on") return true;
+		if (value === "off") return false;
+		return null;
+	}
+
+	function effectiveSync(
+		override: boolean | null | undefined,
+		globalEnabled: boolean,
+	): boolean {
+		return override ?? globalEnabled;
+	}
+
+	function syncTooltip(item: ModuleRow): string {
+		const describe = (
+			label: string,
+			override: boolean | null | undefined,
+			globalEnabled: boolean,
+		) => {
+			if (override === true) return `${label}: On (module override)`;
+			if (override === false) return `${label}: Off (module override)`;
+			return `${label}: ${globalEnabled ? "On" : "Off"} (global)`;
+		};
+		return `${describe("FileHold", item.filehold_enabled, fileholdEnabled)} · ${describe("SWP", item.swp_sync_enabled, swpSyncEnabled)}`;
+	}
+
+	function recordFileholdEnabled(item: CompletionRow): boolean {
+		const mod = moduleById.get(item.module_id);
+		return effectiveSync(mod?.filehold_enabled, fileholdEnabled);
+	}
 
 	function formatAllocation(item: ModuleRow): string {
 		const areas = item.work_areas;
@@ -889,6 +932,8 @@
 		videoPickerOpen = false;
 		videoQuery = "";
 		visible = true;
+		moduleFileholdOverride = "global";
+		moduleSwpOverride = "global";
 		segments = [blankSegment()];
 		modalError = "";
 	}
@@ -911,6 +956,8 @@
 				staff_ids: string[];
 				staff_members: StaffMember[];
 				lifetime_months?: number | null;
+				filehold_enabled?: boolean | null;
+				swp_sync_enabled?: boolean | null;
 				visible: boolean;
 				video_filename: string;
 				segments: {
@@ -944,6 +991,8 @@
 			videoPickerOpen = false;
 			videoQuery = "";
 			visible = detail.visible;
+			moduleFileholdOverride = overrideFromBool(detail.filehold_enabled);
+			moduleSwpOverride = overrideFromBool(detail.swp_sync_enabled);
 			void loadVideos();
 			segments = detail.segments.map((segment) => ({
 				title: segment.title,
@@ -1009,6 +1058,8 @@
 					work_areas: selectedWorkAreas,
 					staff_ids: selectedStaff.map((member) => member.staff_id),
 					lifetime_months: lifetimeMonths,
+					filehold_enabled: overrideToBool(moduleFileholdOverride),
+					swp_sync_enabled: overrideToBool(moduleSwpOverride),
 					visible,
 					video_filename: filename,
 					segments: payloadSegments,
@@ -1292,12 +1343,16 @@
 											<th class="px-4 py-2.5">Module Title</th>
 											<th class="px-4 py-2.5">Allocation</th>
 											<th class="px-4 py-2.5">Video File</th>
+											<th class="px-4 py-2.5">Sync</th>
 											<th class="px-4 py-2.5">Status</th>
 											<th class="px-4 py-2.5 text-right">Actions</th>
 										</tr>
 									</thead>
 									<tbody class="divide-y divide-border-subtle text-[13px]">
 										{#each modules as item, idx}
+											{@const fhEffective = effectiveSync(item.filehold_enabled, fileholdEnabled)}
+											{@const swpEffective = effectiveSync(item.swp_sync_enabled, swpSyncEnabled)}
+											{@const hasOverride = item.filehold_enabled != null || item.swp_sync_enabled != null}
 											<tr class={`${idx % 2 === 1 ? "bg-canvas" : "bg-surface"} h-[40px] hover:bg-navy-tint`}>
 												<td class="whitespace-nowrap px-4 py-2 font-mono font-medium text-navy">
 													{item.doc_id}
@@ -1311,6 +1366,31 @@
 												</td>
 												<td class="px-4 py-2 font-mono text-[12px] text-ink-muted">
 													{item.video_filename}
+												</td>
+												<td class="whitespace-nowrap px-4 py-2" title={syncTooltip(item)}>
+													<div class="inline-flex flex-wrap items-center gap-1">
+														{#if !fhEffective && !swpEffective}
+															<span class="inline-flex items-center rounded-full border border-pending-border bg-pending-bg px-2 py-0.5 text-[11px] font-medium text-pending">
+																Local only
+															</span>
+														{:else}
+															{#if fhEffective}
+																<span class="inline-flex items-center rounded-full border border-navy-tint-border bg-navy-tint px-2 py-0.5 text-[11px] font-semibold text-navy">
+																	FileHold
+																</span>
+															{/if}
+															{#if swpEffective}
+																<span class="inline-flex items-center rounded-full border border-navy-tint-border bg-navy-tint px-2 py-0.5 text-[11px] font-semibold text-navy">
+																	SWP
+																</span>
+															{/if}
+														{/if}
+														{#if hasOverride}
+															<span class="inline-flex items-center rounded-full border border-warning-border bg-warning-bg px-1.5 py-0.5 text-[10px] font-semibold text-warning">
+																Override
+															</span>
+														{/if}
+													</div>
 												</td>
 												<td class="px-4 py-2">
 													<StatusBadge
@@ -1517,7 +1597,7 @@
 																<Download class="h-3.5 w-3.5" strokeWidth={2} aria-hidden="true" />
 																<span>PDF</span>
 															</a>
-															{#if item.filehold_status !== "ok"}
+															{#if item.filehold_status !== "ok" && recordFileholdEnabled(item)}
 																<button
 																	type="button"
 																	disabled={reuploadingId === item.id}
@@ -1735,6 +1815,10 @@
 								<span>Upload completion certificates to FileHold</span>
 							</label>
 
+							<p class="text-[12px] text-ink-muted">
+								Acts as the global default for all modules. Per-module On/Off overrides in a module's settings take precedence.
+							</p>
+
 							<div class="grid grid-cols-1 gap-4 lg:grid-cols-2">
 								<div>
 									<label for="fh-folder" class="mb-1 block text-[12px] font-semibold text-ink">
@@ -1798,7 +1882,7 @@
 							</label>
 
 							<p class="text-[12px] text-ink-muted">
-								Keep paused until IT updates <code class="font-mono text-[11px]">SaveSWPCompletion</code> to auto-link employees who are not yet assigned in the SWP Link page.
+								Acts as the global default for all modules; per-module On/Off overrides in a module's settings take precedence. Keep paused globally until IT updates <code class="font-mono text-[11px]">SaveSWPCompletion</code> to auto-link employees who are not yet assigned in the SWP Link page.
 							</p>
 
 							<button
@@ -2140,6 +2224,107 @@
 						<input type="checkbox" bind:checked={visible} class="h-4 w-4 accent-navy" />
 						<span>Visible in Staff Catalog</span>
 					</label>
+
+					<div class="space-y-2.5 rounded-md border border-border-subtle bg-surface p-3">
+						<p class="text-[11px] font-semibold uppercase tracking-[0.05em] text-ink-muted">
+							External Sync
+						</p>
+						<div class="space-y-1">
+							<span class="block text-[12px] font-semibold text-ink">
+								FileHold PDF Filing
+							</span>
+							<div
+								role="group"
+								aria-label="FileHold PDF Filing"
+								class="grid grid-cols-[1fr_auto_auto] gap-1 rounded-md border border-border bg-canvas p-0.5"
+							>
+								<button
+									type="button"
+									aria-pressed={moduleFileholdOverride === "global"}
+									onclick={() => (moduleFileholdOverride = "global")}
+									class={`cursor-pointer rounded px-2 py-1 text-[11px] font-semibold transition-colors ${
+										moduleFileholdOverride === "global"
+											? "border border-navy-tint-border bg-navy-tint text-navy shadow-[0_1px_1px_rgba(15,23,42,0.05)]"
+											: "border border-transparent text-ink-secondary hover:text-ink"
+									}`}
+								>
+									Follow global ({fileholdEnabled ? "On" : "Off"})
+								</button>
+								<button
+									type="button"
+									aria-pressed={moduleFileholdOverride === "on"}
+									onclick={() => (moduleFileholdOverride = "on")}
+									class={`cursor-pointer rounded px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+										moduleFileholdOverride === "on"
+											? "border border-compliant-border bg-compliant-bg text-compliant shadow-[0_1px_1px_rgba(15,23,42,0.05)]"
+											: "border border-transparent text-ink-secondary hover:text-ink"
+									}`}
+								>
+									On
+								</button>
+								<button
+									type="button"
+									aria-pressed={moduleFileholdOverride === "off"}
+									onclick={() => (moduleFileholdOverride = "off")}
+									class={`cursor-pointer rounded px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+										moduleFileholdOverride === "off"
+											? "border border-border bg-surface-alt text-ink shadow-[0_1px_1px_rgba(15,23,42,0.05)]"
+											: "border border-transparent text-ink-secondary hover:text-ink"
+									}`}
+								>
+									Off
+								</button>
+							</div>
+						</div>
+
+						<div class="space-y-1">
+							<span class="block text-[12px] font-semibold text-ink">
+								SWP Completion Write-Back
+							</span>
+							<div
+								role="group"
+								aria-label="SWP Completion Write-Back"
+								class="grid grid-cols-[1fr_auto_auto] gap-1 rounded-md border border-border bg-canvas p-0.5"
+							>
+								<button
+									type="button"
+									aria-pressed={moduleSwpOverride === "global"}
+									onclick={() => (moduleSwpOverride = "global")}
+									class={`cursor-pointer rounded px-2 py-1 text-[11px] font-semibold transition-colors ${
+										moduleSwpOverride === "global"
+											? "border border-navy-tint-border bg-navy-tint text-navy shadow-[0_1px_1px_rgba(15,23,42,0.05)]"
+											: "border border-transparent text-ink-secondary hover:text-ink"
+									}`}
+								>
+									Follow global ({swpSyncEnabled ? "On" : "Off"})
+								</button>
+								<button
+									type="button"
+									aria-pressed={moduleSwpOverride === "on"}
+									onclick={() => (moduleSwpOverride = "on")}
+									class={`cursor-pointer rounded px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+										moduleSwpOverride === "on"
+											? "border border-compliant-border bg-compliant-bg text-compliant shadow-[0_1px_1px_rgba(15,23,42,0.05)]"
+											: "border border-transparent text-ink-secondary hover:text-ink"
+									}`}
+								>
+									On
+								</button>
+								<button
+									type="button"
+									aria-pressed={moduleSwpOverride === "off"}
+									onclick={() => (moduleSwpOverride = "off")}
+									class={`cursor-pointer rounded px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+										moduleSwpOverride === "off"
+											? "border border-border bg-surface-alt text-ink shadow-[0_1px_1px_rgba(15,23,42,0.05)]"
+											: "border border-transparent text-ink-secondary hover:text-ink"
+									}`}
+								>
+									Off
+								</button>
+							</div>
+						</div>
+					</div>
 
 					<div class="rounded-md border border-navy-tint-border bg-navy-tint px-3 py-2">
 						<p class="text-[11px] font-semibold uppercase tracking-[0.05em] text-navy/80">

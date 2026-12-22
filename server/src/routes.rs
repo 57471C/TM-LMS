@@ -304,18 +304,25 @@ async fn admin_lookup_swp_doc(
     }
 }
 
+fn effective_sync_enabled(module_override: Option<bool>, global_enabled: bool) -> bool {
+    module_override.unwrap_or(global_enabled)
+}
+
 async fn save_completion_to_swp(
     state: &AppState,
     staff_id: &str,
     doc_id: &str,
     completed_at: chrono::DateTime<chrono::Utc>,
+    module_override: Option<bool>,
 ) -> Result<(), IntegrationError> {
-    let enabled = state
+    let global_enabled = state
         .db
         .get_setting("swp_sync_enabled")
         .await
-        .map_err(|err| IntegrationError::Unavailable(err.to_string()))?;
-    if enabled.as_deref() != Some("1") {
+        .map_err(|err| IntegrationError::Unavailable(err.to_string()))?
+        .as_deref()
+        == Some("1");
+    if !effective_sync_enabled(module_override, global_enabled) {
         return Err(IntegrationError::NotConfigured);
     }
     let Ok(numeric_doc_id) = doc_id.trim().parse::<i64>() else {
@@ -339,13 +346,16 @@ async fn upload_certificate_to_filehold(
     doc_id: &str,
     completed_at: chrono::DateTime<chrono::Utc>,
     pdf: &[u8],
+    module_override: Option<bool>,
 ) -> Result<String, (IntegrationError, Value)> {
-    let enabled = state
+    let global_enabled = state
         .db
         .get_setting("filehold_enabled")
         .await
-        .map_err(|err| (IntegrationError::Unavailable(err.to_string()), Value::Null))?;
-    if enabled.as_deref() == Some("0") {
+        .map_err(|err| (IntegrationError::Unavailable(err.to_string()), Value::Null))?
+        .as_deref()
+        != Some("0");
+    if !effective_sync_enabled(module_override, global_enabled) {
         return Err((IntegrationError::NotConfigured, Value::Null));
     }
     let api = configured_vision_api(state)
@@ -1183,7 +1193,15 @@ async fn complete_module(
     let mut filehold_id = None;
     let mut exceptions = Vec::new();
 
-    match save_completion_to_swp(&state, &staff_id, &module.doc_id, record.completed_at).await {
+    match save_completion_to_swp(
+        &state,
+        &staff_id,
+        &module.doc_id,
+        record.completed_at,
+        module.swp_sync_enabled,
+    )
+    .await
+    {
         Ok(()) => swp_status = "ok".to_string(),
         Err(IntegrationError::NotConfigured) => {}
         Err(err) => {
@@ -1215,6 +1233,7 @@ async fn complete_module(
         &module.doc_id,
         record.completed_at,
         &pdf,
+        module.filehold_enabled,
     )
     .await
     {
@@ -1408,12 +1427,11 @@ async fn admin_reupload_filehold(
         .get_completion(id)
         .await?
         .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Completion record not found"))?;
-    let module_title = state
-        .db
-        .module_detail(completion.module_id)
-        .await?
-        .map(|(module, _)| module.title)
-        .unwrap_or_else(|| completion.doc_id.clone());
+    let (module_title, filehold_override) = match state.db.module_detail(completion.module_id).await?
+    {
+        Some((module, _)) => (module.title, module.filehold_enabled),
+        None => (completion.doc_id.clone(), None),
+    };
     let employee = state
         .db
         .get_employee(&completion.staff_id)
@@ -1430,6 +1448,7 @@ async fn admin_reupload_filehold(
         &completion.doc_id,
         completion.completed_at,
         &completion.pdf,
+        filehold_override,
     )
     .await
     {
@@ -1440,10 +1459,16 @@ async fn admin_reupload_filehold(
                 .await?;
             Ok(Json(json!({ "ok": true, "filehold_id": filehold_id })))
         }
-        Err((IntegrationError::NotConfigured, _)) => Err(ApiError::new(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "FileHold upload is paused or Vision API key is not configured",
-        )),
+        Err((IntegrationError::NotConfigured, _)) => {
+            if filehold_override == Some(false) {
+                Err(ApiError::bad("FileHold upload is disabled for this module"))
+            } else {
+                Err(ApiError::new(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "FileHold upload is paused or Vision API key is not configured",
+                ))
+            }
+        }
         Err((err, _)) => Err(ApiError::new(StatusCode::BAD_GATEWAY, err.to_string())),
     }
 }
@@ -1470,18 +1495,26 @@ async fn retry_exception(
         .get_completion(completion_id)
         .await?
         .ok_or_else(|| ApiError::bad("Completion record is missing"))?;
+    let module_detail = state.db.module_detail(completion.module_id).await?;
+    let swp_override = module_detail
+        .as_ref()
+        .and_then(|(module, _)| module.swp_sync_enabled);
+    let filehold_override = module_detail
+        .as_ref()
+        .and_then(|(module, _)| module.filehold_enabled);
     let result = match exception.kind.as_str() {
         "swp_update" => save_completion_to_swp(
             &state,
             &completion.staff_id,
             &completion.doc_id,
             completion.completed_at,
+            swp_override,
         )
         .await
         .map(|_| None),
         "filehold_upload" => {
-            let module_title = match state.db.module_detail(completion.module_id).await? {
-                Some((module, _)) => module.title,
+            let module_title = match &module_detail {
+                Some((module, _)) => module.title.clone(),
                 None => exception
                     .detail
                     .get("Document Description")
@@ -1508,6 +1541,7 @@ async fn retry_exception(
                 &completion.doc_id,
                 completion.completed_at,
                 &completion.pdf,
+                filehold_override,
             )
             .await
             .map(Some)
@@ -1528,10 +1562,29 @@ async fn retry_exception(
             state.db.resolve_exception(id).await?;
             Ok(Json(json!({ "ok": true, "resolved": true })))
         }
-        Err(IntegrationError::NotConfigured) => Err(ApiError::new(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "That system is not configured",
-        )),
+        Err(IntegrationError::NotConfigured) => match exception.kind.as_str() {
+            "swp_update" if swp_override == Some(false) => {
+                Err(ApiError::bad("SWP write-back is disabled for this module"))
+            }
+            "filehold_upload" if filehold_override == Some(false) => {
+                Err(ApiError::bad("FileHold upload is disabled for this module"))
+            }
+            "swp_update" if completion.doc_id.trim().parse::<i64>().is_err() => {
+                Err(ApiError::bad("SWP write-back requires a numeric DocID"))
+            }
+            "swp_update" => Err(ApiError::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "SWP write-back is paused or Vision API key is not configured",
+            )),
+            "filehold_upload" => Err(ApiError::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "FileHold upload is paused or Vision API key is not configured",
+            )),
+            _ => Err(ApiError::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "That system is not configured",
+            )),
+        },
         Err(err) => {
             state.db.touch_exception(id, &err.to_string()).await?;
             Err(ApiError::new(StatusCode::BAD_GATEWAY, err.to_string()))
@@ -1571,6 +1624,8 @@ struct AdminModuleDetail {
     staff_ids: Vec<String>,
     staff_members: Vec<Employee>,
     lifetime_months: Option<i32>,
+    filehold_enabled: Option<bool>,
+    swp_sync_enabled: Option<bool>,
     visible: bool,
     video_filename: String,
     segments: Vec<AdminSegment>,
@@ -1611,6 +1666,8 @@ async fn admin_module(
         staff_ids: module.staff_ids,
         staff_members,
         lifetime_months: module.lifetime_months,
+        filehold_enabled: module.filehold_enabled,
+        swp_sync_enabled: module.swp_sync_enabled,
         visible: module.visible,
         video_filename: module.video_filename,
         segments: segments
@@ -1644,6 +1701,10 @@ struct ModuleBody {
     staff_ids: Vec<String>,
     #[serde(default)]
     lifetime_months: Option<i32>,
+    #[serde(default)]
+    filehold_enabled: Option<bool>,
+    #[serde(default)]
+    swp_sync_enabled: Option<bool>,
     visible: bool,
     video_filename: String,
     segments: Vec<SegmentBody>,
@@ -1772,6 +1833,8 @@ fn draft_from(body: ModuleBody) -> Result<ModuleDraft, ApiError> {
         work_areas,
         staff_ids,
         lifetime_months,
+        filehold_enabled: body.filehold_enabled,
+        swp_sync_enabled: body.swp_sync_enabled,
         visible: body.visible,
         video_filename: body.video_filename.trim().to_string(),
         segments,
@@ -2213,8 +2276,8 @@ mod tests {
 
     use super::{
         certificate_filename, chosen_indices_from, clean_staff_id, content_disposition_filename,
-        module_ready_for_signoff, normalize_indices, normalize_staff_ids, normalize_work_areas,
-        Progress, SegmentFull,
+        draft_from, effective_sync_enabled, module_ready_for_signoff, normalize_indices,
+        normalize_staff_ids, normalize_work_areas, ModuleBody, Progress, SegmentFull,
     };
 
     fn local_noon(year: i32, month: u32, day: u32) -> chrono::DateTime<Utc> {
@@ -2376,5 +2439,58 @@ mod tests {
         assert!(!module_ready_for_signoff(&[seg.clone()], &progress));
         progress.segment_results = json!({ "0": "tick" });
         assert!(module_ready_for_signoff(&[seg], &progress));
+    }
+
+    #[test]
+    fn effective_sync_precedence_respects_module_override() {
+        assert!(!effective_sync_enabled(None, false));
+        assert!(effective_sync_enabled(None, true));
+        assert!(!effective_sync_enabled(Some(false), false));
+        assert!(!effective_sync_enabled(Some(false), true));
+        assert!(effective_sync_enabled(Some(true), false));
+        assert!(effective_sync_enabled(Some(true), true));
+    }
+
+    #[test]
+    fn draft_from_preserves_sync_overrides_and_defaults_to_none() {
+        let omitted: ModuleBody = serde_json::from_value(json!({
+            "doc_id": "SWP-100",
+            "title": "Test Module",
+            "visible": true,
+            "video_filename": "sample.mp4",
+            "segments": []
+        }))
+        .expect("deserialize omitted sync fields");
+        let draft = draft_from(omitted).ok().expect("valid draft");
+        assert_eq!(draft.filehold_enabled, None);
+        assert_eq!(draft.swp_sync_enabled, None);
+
+        let forced: ModuleBody = serde_json::from_value(json!({
+            "doc_id": "SWP-101",
+            "title": "Forced Module",
+            "filehold_enabled": false,
+            "swp_sync_enabled": true,
+            "visible": true,
+            "video_filename": "sample.mp4",
+            "segments": []
+        }))
+        .expect("deserialize explicit sync fields");
+        let draft = draft_from(forced).ok().expect("valid draft");
+        assert_eq!(draft.filehold_enabled, Some(false));
+        assert_eq!(draft.swp_sync_enabled, Some(true));
+
+        let nulls: ModuleBody = serde_json::from_value(json!({
+            "doc_id": "SWP-102",
+            "title": "Follow Global Module",
+            "filehold_enabled": null,
+            "swp_sync_enabled": null,
+            "visible": false,
+            "video_filename": "sample.mp4",
+            "segments": []
+        }))
+        .expect("deserialize null sync fields");
+        let draft = draft_from(nulls).ok().expect("valid draft");
+        assert_eq!(draft.filehold_enabled, None);
+        assert_eq!(draft.swp_sync_enabled, None);
     }
 }
