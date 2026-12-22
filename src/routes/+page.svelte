@@ -1,16 +1,20 @@
 <script lang="ts">
 	import { onMount } from "svelte";
 	import {
+		AlertTriangle,
 		ArrowRight,
 		BookOpen,
 		CheckCircle2,
+		CircleDashed,
 		Loader2,
+		PlayCircle,
 		RefreshCw,
 		Shield,
+		XCircle,
 	} from "lucide-svelte";
 	import BrandLockup from "$lib/components/BrandLockup.svelte";
 	import ModuleThumbnail from "$lib/components/ModuleThumbnail.svelte";
-	import StatusBadge, { type StatusTone } from "$lib/components/StatusBadge.svelte";
+	import StatusBadge from "$lib/components/StatusBadge.svelte";
 	import { api } from "$lib/http";
 	import { formatCount, formatTime } from "$lib/player";
 	import { loadStaff, saveStaff, type StaffSession } from "$lib/staff";
@@ -73,17 +77,124 @@
 		return "not-started";
 	}
 
-	function badgeMeta(state: ModuleState): { tone: StatusTone; label: string } {
-		if (state === "overdue") return { tone: "critical", label: "Overdue" };
-		if (state === "due-soon") return { tone: "warning", label: "Due Soon" };
-		if (state === "in-progress") return { tone: "info", label: "In Progress" };
-		if (state === "current") return { tone: "compliant", label: "Current" };
-		return { tone: "pending", label: "Required" };
+	function cardMeta(state: ModuleState): {
+		label: string;
+		textClass: string;
+		chipClass: string;
+		borderClass: string;
+		cta: string;
+	} {
+		if (state === "overdue") {
+			return {
+				label: "Overdue",
+				textClass: "text-critical",
+				chipClass:
+					"border-critical-border bg-critical-bg text-critical module-card-chip-overdue",
+				borderClass: "border-critical-border",
+				cta: "Renew",
+			};
+		}
+		if (state === "due-soon") {
+			return {
+				label: "Due Soon",
+				textClass: "text-due-soon",
+				chipClass:
+					"border-due-soon-border bg-due-soon-bg text-due-soon module-card-chip-due-soon",
+				borderClass: "border-due-soon-border",
+				cta: "Renew",
+			};
+		}
+		if (state === "in-progress") {
+			return {
+				label: "In Progress",
+				textClass: "text-info",
+				chipClass:
+					"border-navy-tint-border bg-navy-tint text-navy module-card-chip-primary",
+				borderClass: "",
+				cta: "Resume",
+			};
+		}
+		if (state === "current") {
+			return {
+				label: "Current",
+				textClass: "text-compliant",
+				chipClass:
+					"border-border bg-surface text-ink-secondary module-card-chip-current",
+				borderClass: "",
+				cta: "Refresher",
+			};
+		}
+		return {
+			label: "Required",
+			textClass: "text-pending",
+			chipClass:
+				"border-navy-tint-border bg-navy-tint text-navy module-card-chip-primary",
+			borderClass: "",
+			cta: "Start",
+		};
 	}
 
-	function progressPercent(item: ModuleItem, state: ModuleState): number {
-		if (state === "current" || state === "overdue" || state === "due-soon") return 100;
-		if (state === "not-started") return 0;
+	function checkpointLabel(item: ModuleItem): string {
+		if (!item.segment_count || item.segment_count <= 0) return "";
+		return `${formatCount(item.segment_count)} ${item.segment_count === 1 ? "checkpoint" : "checkpoints"}`;
+	}
+
+	function cardDates(
+		item: ModuleItem,
+		state: ModuleState,
+	): { primary: string; primaryClass: string; secondary: string } {
+		const lastCompleted = item.swp_last_completed ?? item.last_completed_at;
+		const nextDue = item.swp_next_due;
+		const checkpoints = checkpointLabel(item);
+
+		if (state === "overdue") {
+			return {
+				primary: nextDue ? `Overdue since ${formatShortDate(nextDue)}` : "Overdue",
+				primaryClass: "font-medium text-critical",
+				secondary: [lastCompleted ? `Last ${formatShortDate(lastCompleted)}` : "", checkpoints]
+					.filter(Boolean)
+					.join(" · "),
+			};
+		}
+		if (state === "due-soon") {
+			return {
+				primary: nextDue ? `Due ${formatShortDate(nextDue)}` : "Renewal due soon",
+				primaryClass: "font-medium text-due-soon",
+				secondary: [lastCompleted ? `Last ${formatShortDate(lastCompleted)}` : "", checkpoints]
+					.filter(Boolean)
+					.join(" · "),
+			};
+		}
+		if (state === "in-progress") {
+			return {
+				primary:
+					item.segment_count && item.segment_count > 0
+						? `Resumes ${formatTime(item.position_seconds)} · ${formatCount(item.completed_segments ?? 0)}/${formatCount(item.segment_count)}`
+						: `Resumes ${formatTime(item.position_seconds)}`,
+				primaryClass: "font-medium text-info",
+				secondary: [lastCompleted ? `Last ${formatShortDate(lastCompleted)}` : "", checkpoints]
+					.filter(Boolean)
+					.join(" · "),
+			};
+		}
+		if (state === "current") {
+			return {
+				primary: lastCompleted ? `Completed ${formatShortDate(lastCompleted)}` : "Completed",
+				primaryClass: "text-ink-secondary",
+				secondary: [nextDue ? `Next due ${formatShortDate(nextDue)}` : "No renewal", checkpoints]
+					.filter(Boolean)
+					.join(" · "),
+			};
+		}
+		return {
+			primary: "Never completed",
+			primaryClass: "text-ink-secondary",
+			secondary: checkpoints,
+		};
+	}
+
+	function progressPercent(item: ModuleItem, state: ModuleState): number | null {
+		if (state !== "in-progress") return null;
 		if (item.segment_count && item.segment_count > 0) {
 			return Math.max(
 				8,
@@ -91,27 +202,6 @@
 			);
 		}
 		return 15;
-	}
-
-	function progressColor(state: ModuleState): string {
-		if (state === "overdue") return "bg-critical-solid";
-		if (state === "due-soon") return "bg-warning-accent";
-		if (state === "in-progress") return "bg-info-accent";
-		if (state === "current") return "bg-compliant";
-		return "";
-	}
-
-	function ctaLabel(state: ModuleState): string {
-		if (state === "overdue" || state === "due-soon") return "Renew Now";
-		if (state === "in-progress") return "Resume Module";
-		if (state === "current") return "Take Refresher";
-		return "Start Module";
-	}
-
-	function ctaClass(state: ModuleState): string {
-		if (state === "overdue") return "btn-destructive";
-		if (state === "current") return "btn-secondary";
-		return "btn-primary";
 	}
 
 	function formatShortDate(raw: string): string {
@@ -430,16 +520,21 @@
 		{:else if loading && !data}
 			<div class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
 				{#each [1, 2, 3] as _}
-					<div class="card-surface flex flex-col overflow-hidden">
-						<div class="skeleton h-[186px] w-full rounded-none"></div>
-						<div class="flex flex-col gap-3 p-4">
+					<div class="card-surface flex flex-col justify-between p-2">
+						<div class="skeleton h-[118px] w-full rounded-[4px]"></div>
+						<div class="space-y-2 px-2 pt-3 pb-1.5">
 							<div class="flex items-center justify-between gap-2">
-								<div class="skeleton h-5 w-24 rounded-full"></div>
-								<div class="skeleton h-4 w-14"></div>
+								<div class="skeleton h-3.5 w-20"></div>
+								<div class="skeleton h-3.5 w-14"></div>
 							</div>
-							<div class="skeleton h-14 w-full rounded-lg"></div>
-							<div class="skeleton h-1.5 w-full rounded-full"></div>
-							<div class="skeleton h-[44px] w-full"></div>
+							<div class="skeleton h-5 w-4/5"></div>
+							<div class="flex items-end justify-between gap-3 pt-2">
+								<div class="space-y-1">
+									<div class="skeleton h-3.5 w-28"></div>
+									<div class="skeleton h-3 w-20"></div>
+								</div>
+								<div class="skeleton h-7 w-16 rounded-[6px]"></div>
+							</div>
 						</div>
 					</div>
 				{/each}
@@ -499,100 +594,64 @@
 				{#each visibleEntries as entry (entry.item.id)}
 					{@const item = entry.item}
 					{@const state = entry.state}
-					{@const badge = badgeMeta(state)}
+					{@const meta = cardMeta(state)}
+					{@const dates = cardDates(item, state)}
 					{@const pct = progressPercent(item, state)}
-					{@const lastCompleted = item.swp_last_completed ?? item.last_completed_at}
-					{@const nextDue = item.swp_next_due}
-					<li
-						class={`card-surface flex min-w-0 flex-col justify-between overflow-hidden shadow-[0_1px_2px_rgba(15,23,42,0.05)] ${
-							state === "overdue"
-								? "border-critical-border"
-								: state === "due-soon"
-									? "border-warning-border"
-									: ""
-						}`}
-					>
-						<ModuleThumbnail
-							title={item.title}
-							docId={item.doc_id}
-							segmentCount={item.segment_count}
-						/>
+					<li class="flex min-w-0">
+						<a
+							href={`/modules/${item.id}`}
+							data-state={state}
+							class={`module-card flex w-full min-w-0 flex-col justify-between p-2 text-left no-underline ${meta.borderClass}`}
+						>
+							<div>
+								<ModuleThumbnail progressPercent={pct} />
 
-						<div class="flex flex-1 flex-col justify-between gap-3 p-4">
-							<div class="flex flex-wrap items-center justify-between gap-2">
-								<StatusBadge tone={badge.tone} label={badge.label} />
-								<span class="font-mono text-[11px] text-ink-muted [overflow-wrap:anywhere]">
-									Doc {item.doc_id}
-								</span>
-							</div>
-
-							<div class="space-y-1 rounded-lg border border-border-subtle bg-canvas px-3 py-2 text-[12px] tabular-nums">
-								{#if state === "in-progress"}
-									<div class="flex items-center justify-between gap-2">
-										<span class="text-ink-muted">Saved position</span>
-										<strong class="font-semibold text-ink">Resumes at {formatTime(item.position_seconds)}</strong>
-									</div>
-									<div class="flex items-center justify-between gap-2">
-										<span class="text-ink-muted">Last completed</span>
-										<strong class="font-medium text-ink-muted">
-											{lastCompleted ? formatShortDate(lastCompleted) : "Not yet completed"}
-										</strong>
-									</div>
-								{:else if state === "not-started"}
-									<div class="flex items-center justify-between gap-2">
-										<span class="text-ink-muted">Last completed</span>
-										<strong class="font-medium text-ink-muted">Never completed</strong>
-									</div>
-									<div class="flex items-center justify-between gap-2">
-										<span class="text-ink-muted">Status</span>
-										<strong class="font-semibold text-ink">Ready to start</strong>
-									</div>
-								{:else}
-									<div class="flex items-center justify-between gap-2">
-										<span class="text-ink-muted">Last completed</span>
-										<strong class="font-semibold text-ink">
-											{lastCompleted ? formatShortDate(lastCompleted) : "Recorded"}
-										</strong>
-									</div>
-									<div class="flex items-center justify-between gap-2">
-										<span class="text-ink-muted">
-											{state === "overdue" ? "Overdue since" : "Next due"}
+								<div class="space-y-1.5 px-2 pt-3 pb-1">
+									<div class="flex flex-wrap items-center justify-between gap-2">
+										<span class={`inline-flex items-center gap-1.5 text-[12px] font-semibold leading-none ${meta.textClass}`}>
+											{#if state === "overdue"}
+												<XCircle class="h-[13px] w-[13px] shrink-0" strokeWidth={2} aria-hidden="true" />
+											{:else if state === "due-soon"}
+												<AlertTriangle class="h-[13px] w-[13px] shrink-0" strokeWidth={2} aria-hidden="true" />
+											{:else if state === "in-progress"}
+												<PlayCircle class="h-[13px] w-[13px] shrink-0" strokeWidth={2} aria-hidden="true" />
+											{:else if state === "current"}
+												<CheckCircle2 class="h-[13px] w-[13px] shrink-0" strokeWidth={2} aria-hidden="true" />
+											{:else}
+												<CircleDashed class="h-[13px] w-[13px] shrink-0" strokeWidth={2} aria-hidden="true" />
+											{/if}
+											<span>{meta.label}</span>
 										</span>
-										<strong
-											class={
-												state === "overdue"
-													? "font-semibold text-critical"
-													: state === "due-soon"
-														? "font-semibold text-warning"
-														: nextDue
-															? "font-semibold text-ink"
-															: "font-medium text-ink-muted"
-											}
-										>
-											{nextDue ? formatShortDate(nextDue) : "No renewal"}
-										</strong>
+										<span class="font-mono text-[11px] font-medium text-ink-muted tabular-nums [overflow-wrap:anywhere]">
+											Doc {item.doc_id}
+										</span>
 									</div>
-								{/if}
+
+									<h2
+										dir="auto"
+										class="module-card-title font-display text-[16px] font-semibold leading-[1.35] tracking-[-0.01em] text-ink [overflow-wrap:anywhere]"
+									>
+										{item.title}
+									</h2>
+								</div>
 							</div>
 
-							<div class="space-y-2.5">
-								<div class="h-1.5 w-full overflow-hidden rounded-full bg-border-subtle">
-									{#if pct > 0}
-										<div
-											class={`h-full rounded-full ${progressColor(state)}`}
-											style={`width: ${pct}%`}
-										></div>
+							<div class="flex items-end justify-between gap-3 px-2 pt-3 pb-1.5 tabular-nums">
+								<div class="min-w-0 text-[12px] leading-[1.35]">
+									<div class={dates.primaryClass}>{dates.primary}</div>
+									{#if dates.secondary}
+										<div class="mt-0.5 text-[11px] text-ink-muted">{dates.secondary}</div>
 									{/if}
 								</div>
 
-								<a
-									href={`/modules/${item.id}`}
-									class={`btn h-[44px] w-full text-[14px] ${ctaClass(state)}`}
+								<span
+									class={`module-card-chip inline-flex shrink-0 items-center gap-1 rounded-[6px] border px-2.5 py-1.5 text-[12px] font-semibold leading-none whitespace-nowrap ${meta.chipClass}`}
 								>
-									{ctaLabel(state)}
-								</a>
+									<span>{meta.cta}</span>
+									<ArrowRight class="module-card-arrow h-3 w-3 shrink-0" strokeWidth={2.1} aria-hidden="true" />
+								</span>
 							</div>
-						</div>
+						</a>
 					</li>
 				{/each}
 			</ul>
