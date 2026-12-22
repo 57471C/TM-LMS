@@ -41,6 +41,7 @@ pub fn app(state: AppState) -> Router {
         .route("/api/modules", get(list_modules))
         .route("/api/modules/{id}/start", post(start_module))
         .route("/api/modules/{id}/answer", post(answer_gate))
+        .route("/api/modules/{id}/watched", post(mark_module_watched))
         .route("/api/modules/{id}/review", get(review_module))
         .route("/api/progress", post(save_progress))
         .route("/api/completions", post(complete_module))
@@ -519,6 +520,14 @@ fn resolved_count(results: &Value) -> usize {
     results.as_object().map(|map| map.len()).unwrap_or(0)
 }
 
+fn module_ready_for_signoff(segments: &[SegmentFull], progress: &Progress) -> bool {
+    if segments.is_empty() {
+        progress.unlocked_segment >= 1
+    } else {
+        resolved_count(&progress.segment_results) >= segments.len()
+    }
+}
+
 async fn load_visible_module(
     state: &AppState,
     id: Uuid,
@@ -569,9 +578,7 @@ async fn start_module(
         let existing = state.db.get_progress(&staff_id, id).await?;
         let finished = existing
             .as_ref()
-            .map(|progress| {
-                resolved_count(&progress.segment_results) >= segments.len() && !segments.is_empty()
-            })
+            .map(|progress| module_ready_for_signoff(&segments, progress))
             .unwrap_or(false);
         let has_completion = state.db.has_completion(&staff_id, id).await?;
         if !finished && !has_completion {
@@ -818,6 +825,33 @@ async fn answer_gate(
 }
 
 #[derive(Deserialize)]
+struct WatchedBody {
+    staff_id: String,
+}
+
+async fn mark_module_watched(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(body): Json<WatchedBody>,
+) -> Result<Json<Value>, ApiError> {
+    let staff_id = clean_staff_id(&body.staff_id)?;
+    let employee = state
+        .db
+        .get_employee(&staff_id)
+        .await?
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Unknown StaffID"))?;
+    let admin = auth::is_admin(&headers, &state.session_secret);
+    let (_module, segments) = load_visible_module(&state, id, &employee, admin).await?;
+    if !segments.is_empty() {
+        return Err(ApiError::bad("This module uses quiz checkpoints"));
+    }
+    state.db.ensure_progress(&staff_id, id).await?;
+    state.db.mark_watched(&staff_id, id).await?;
+    Ok(Json(json!({ "unlocked_segment": 1 })))
+}
+
+#[derive(Deserialize)]
 struct StaffQuery {
     staff_id: String,
 }
@@ -894,10 +928,14 @@ async fn review_module(
         .get_progress(&staff_id, id)
         .await?
         .ok_or_else(|| ApiError::bad("Start the module first"))?;
-    if segments.is_empty() || resolved_count(&progress.segment_results) < segments.len() {
+    if !module_ready_for_signoff(&segments, &progress) {
         return Err(ApiError::new(
             StatusCode::CONFLICT,
-            "Finish every gate before sign-off",
+            if segments.is_empty() {
+                "Watch the video to the end before sign-off"
+            } else {
+                "Finish every gate before sign-off"
+            },
         ));
     }
     let ids: Vec<Uuid> = segments.iter().map(|segment| segment.id).collect();
@@ -1104,10 +1142,14 @@ async fn complete_module(
         .get_progress(&staff_id, module.id)
         .await?
         .ok_or_else(|| ApiError::bad("Start the module first"))?;
-    if segments.is_empty() || resolved_count(&progress.segment_results) < segments.len() {
+    if !module_ready_for_signoff(&segments, &progress) {
         return Err(ApiError::new(
             StatusCode::CONFLICT,
-            "Finish every gate before sign-off",
+            if segments.is_empty() {
+                "Watch the video to the end before sign-off"
+            } else {
+                "Finish every gate before sign-off"
+            },
         ));
     }
     let signature = decode_payload(&body.signature_png_base64)?;
@@ -1640,9 +1682,6 @@ fn draft_from(body: ModuleBody) -> Result<ModuleDraft, ApiError> {
     if !video::safe_filename(body.video_filename.trim()) {
         return Err(ApiError::bad("Video file must be a single .mp4 name"));
     }
-    if body.segments.is_empty() {
-        return Err(ApiError::bad("Add at least one segment"));
-    }
     let mut segments = Vec::new();
     for segment in body.segments {
         if !segment.start_seconds.is_finite()
@@ -2174,7 +2213,8 @@ mod tests {
 
     use super::{
         certificate_filename, chosen_indices_from, clean_staff_id, content_disposition_filename,
-        normalize_indices, normalize_staff_ids, normalize_work_areas,
+        module_ready_for_signoff, normalize_indices, normalize_staff_ids, normalize_work_areas,
+        Progress, SegmentFull,
     };
 
     fn local_noon(year: i32, month: u32, day: u32) -> chrono::DateTime<Utc> {
@@ -2308,5 +2348,33 @@ mod tests {
             "badnamehere.pdf"
         );
         assert_eq!(content_disposition_filename("  \"\r\n "), "certificate.pdf");
+    }
+
+    #[test]
+    fn module_ready_for_signoff_handles_watch_only_and_gated_modules() {
+        let mut progress = Progress {
+            staff_id: "2662".into(),
+            module_id: Uuid::new_v4(),
+            cycle: 1,
+            unlocked_segment: 0,
+            position_seconds: 0.0,
+            segment_results: json!({}),
+        };
+        assert!(!module_ready_for_signoff(&[], &progress));
+        progress.unlocked_segment = 1;
+        assert!(module_ready_for_signoff(&[], &progress));
+
+        let seg = SegmentFull {
+            id: Uuid::new_v4(),
+            position: 0,
+            title: "Seg 1".into(),
+            start_seconds: 0.0,
+            gate_seconds: 10.0,
+            questions: Vec::new(),
+        };
+        progress.segment_results = json!({});
+        assert!(!module_ready_for_signoff(&[seg.clone()], &progress));
+        progress.segment_results = json!({ "0": "tick" });
+        assert!(module_ready_for_signoff(&[seg], &progress));
     }
 }

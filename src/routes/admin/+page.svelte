@@ -2426,7 +2426,11 @@
 								Segments &amp; Quiz Checkpoints
 							</h3>
 							<span class="rounded-full border border-border-subtle bg-surface-alt px-2.5 py-0.5 text-[11px] font-semibold text-ink-secondary tabular-nums">
-								{segments.length} {segments.length === 1 ? "segment" : "segments"} · {totalDraftQuestions} {totalDraftQuestions === 1 ? "question" : "questions"}
+								{#if segments.length === 0}
+									Watch-only · No checkpoints
+								{:else}
+									{segments.length} {segments.length === 1 ? "segment" : "segments"} · {totalDraftQuestions} {totalDraftQuestions === 1 ? "question" : "questions"}
+								{/if}
 							</span>
 						</div>
 						<button
@@ -2443,23 +2447,30 @@
 						</button>
 					</div>
 
+					{#if segments.length === 0}
+						<div class="rounded-lg border border-dashed border-border bg-canvas p-5 text-center">
+							<p class="text-[13px] font-semibold text-ink">Watch-only module (no quiz checkpoints)</p>
+							<p class="mt-1 text-[12px] text-ink-secondary">
+								Learners must watch the full video before sign-off unlocks. Click Add Segment to add quiz checkpoints.
+							</p>
+						</div>
+					{/if}
+
 					{#each segments as segment, sIndex}
 						<fieldset class="space-y-3 rounded-lg border border-border bg-canvas p-3.5">
 							<div class="flex items-center justify-between gap-2">
 								<legend class="text-[12px] font-bold uppercase tracking-[0.04em] text-navy">
 									Segment {sIndex + 1}
 								</legend>
-								{#if segments.length > 1}
-									<button
-										type="button"
-										onclick={() => segments.splice(sIndex, 1)}
-										aria-label={`Remove segment ${sIndex + 1}`}
-										class="btn btn-ghost h-7 px-2 text-[11px] text-critical"
-									>
-										<Trash2 class="h-3.5 w-3.5" strokeWidth={2} aria-hidden="true" />
-										<span>Remove</span>
-									</button>
-								{/if}
+								<button
+									type="button"
+									onclick={() => segments.splice(sIndex, 1)}
+									aria-label={`Remove segment ${sIndex + 1}`}
+									class="btn btn-ghost h-7 px-2 text-[11px] text-critical"
+								>
+									<Trash2 class="h-3.5 w-3.5" strokeWidth={2} aria-hidden="true" />
+									<span>Remove</span>
+								</button>
 							</div>
 
 							<div class="grid grid-cols-1 gap-2.5 sm:grid-cols-3">

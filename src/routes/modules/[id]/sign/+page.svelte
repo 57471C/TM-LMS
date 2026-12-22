@@ -11,7 +11,13 @@
 	import { ACKNOWLEDGMENT_TEXT, buildCertificate } from "$lib/certificate";
 	import StatusBadge from "$lib/components/StatusBadge.svelte";
 	import { api } from "$lib/http";
-	import { bytesToBase64, formatChoices, type CompletionResult, type Review } from "$lib/player";
+	import {
+		bytesToBase64,
+		formatChoices,
+		learnerModuleTitle,
+		type CompletionResult,
+		type Review,
+	} from "$lib/player";
 	import { loadStaff } from "$lib/staff";
 
 	const moduleId = $derived(page.params.id ?? "");
@@ -162,7 +168,7 @@
 					dir="auto"
 					class="font-display text-[14px] font-semibold leading-[1.3] text-ink [overflow-wrap:anywhere]"
 				>
-					{review.title}
+					{learnerModuleTitle(review.title)}
 				</p>
 			</div>
 		{/if}
@@ -211,7 +217,7 @@
 							Training Module Complete
 						</h1>
 						<p dir="auto" class="text-[15px] leading-[1.55] text-ink [overflow-wrap:anywhere]">
-							Congratulations — your completion of <strong>{review.title}</strong> for <strong>{review.staff_name}</strong> (<span class="font-mono">{review.staff_id}</span>) has been recorded and filed.
+							Congratulations — your completion of <strong>{learnerModuleTitle(review.title)}</strong> for <strong>{review.staff_name}</strong> (<span class="font-mono">{review.staff_id}</span>) has been recorded and filed.
 						</p>
 					</div>
 				</div>
@@ -247,7 +253,7 @@
 					dir="auto"
 					class="mt-1 font-display text-[24px] font-bold leading-[1.25] tracking-[-0.02em] text-ink [overflow-wrap:anywhere]"
 				>
-					{review.title}
+					{learnerModuleTitle(review.title)}
 				</h1>
 				<p dir="auto" class="mt-1 text-[14px] text-ink-secondary [overflow-wrap:anywhere]">
 					{review.staff_name} · <span class="font-mono">{review.staff_id}</span> · {review.work_area || "All areas"}

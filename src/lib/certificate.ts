@@ -5,7 +5,12 @@ import {
 	rgb,
 	StandardFonts,
 } from "pdf-lib";
-import { formatChoices, isQuestionCorrect, type Review } from "./player";
+import {
+	formatChoices,
+	isQuestionCorrect,
+	learnerModuleTitle,
+	type Review,
+} from "./player";
 
 export const ACKNOWLEDGMENT_TEXT =
 	"I acknowledge that I have completed the designated training module and associated materials in their entirety. I have read, understood, and agree to adhere to the safety standards, operational guidelines, and required procedures outlined within this training. I understand my responsibilities regarding these practices and commit to helping maintain a safe and secure work environment.";
@@ -289,6 +294,7 @@ export async function buildCertificate(
 	const whenStr = formatWhen(completedAt);
 
 	const totalCheckpoints = review.segments.length;
+	const displayTitle = learnerModuleTitle(review.title);
 	const passedCheckpoints = review.segments.filter(
 		(s) => s.result === "tick",
 	).length;
@@ -354,7 +360,7 @@ export async function buildCertificate(
 	});
 	heroY -= 24;
 
-	const titleLines = wrap(review.title, bold, 20, CONTENT_W);
+	const titleLines = wrap(displayTitle, bold, 20, CONTENT_W);
 	for (const line of titleLines) {
 		page1.drawText(line, {
 			x: MARGIN_X,
@@ -409,9 +415,11 @@ export async function buildCertificate(
 
 	const statusColor = allPassed ? C.compliant : C.warning;
 	const statusText = pdfSafe(
-		allPassed
-			? `PASSED \u00B7 ${scorePct}% (${passedCheckpoints}/${totalCheckpoints} Checkpoints \u00B7 ${correctQuestions}/${totalQuestions} Correct)`
-			: `COMPLETED WITH REVIEW \u00B7 ${scorePct}% (${passedCheckpoints}/${totalCheckpoints} Checkpoints \u00B7 ${correctQuestions}/${totalQuestions} Correct)`,
+		totalCheckpoints === 0
+			? "COMPLETED \u00B7 Video Module Watched & Acknowledged"
+			: allPassed
+				? `PASSED \u00B7 ${scorePct}% (${passedCheckpoints}/${totalCheckpoints} Checkpoints \u00B7 ${correctQuestions}/${totalQuestions} Correct)`
+				: `COMPLETED WITH REVIEW \u00B7 ${scorePct}% (${passedCheckpoints}/${totalCheckpoints} Checkpoints \u00B7 ${correctQuestions}/${totalQuestions} Correct)`,
 	);
 	page1.drawCircle({
 		x: MARGIN_X + 3,
@@ -798,7 +806,7 @@ export async function buildCertificate(
 		}
 		y = Math.min(y - 16, metaY - 5);
 
-		const annexTitleLines = wrap(review.title, bold, 11, CONTENT_W);
+		const annexTitleLines = wrap(displayTitle, bold, 11, CONTENT_W);
 		for (const line of annexTitleLines) {
 			if (p) {
 				p.drawText(line, {
@@ -1017,14 +1025,16 @@ export async function buildCertificate(
 		return pageCount;
 	}
 
-	let chosenPreset = ANNEX_PRESETS[ANNEX_PRESETS.length - 1];
-	for (const candidate of ANNEX_PRESETS) {
-		if (runAnnex(candidate, true) === 1) {
-			chosenPreset = candidate;
-			break;
+	if (totalCheckpoints > 0) {
+		let chosenPreset = ANNEX_PRESETS[ANNEX_PRESETS.length - 1];
+		for (const candidate of ANNEX_PRESETS) {
+			if (runAnnex(candidate, true) === 1) {
+				chosenPreset = candidate;
+				break;
+			}
 		}
+		runAnnex(chosenPreset, false);
 	}
-	runAnnex(chosenPreset, false);
 
 	// ============================================================
 	// FOOTERS ACROSS ALL PAGES (ZERO TRUNCATION)

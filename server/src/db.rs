@@ -258,6 +258,7 @@ impl Db {
                 "SELECT m.id, m.doc_id, m.title, m.work_areas, m.lifetime_months,
                         (SELECT MAX(c.completed_at) FROM completions c
                          WHERE c.staff_id = $1 AND c.module_id = m.id) AS last_completed_at,
+                        COALESCE(p.unlocked_segment, 0) AS unlocked_segment,
                         COALESCE(p.position_seconds, 0) AS position_seconds,
                         COALESCE(p.segment_results, '{}'::jsonb) AS segment_results,
                         (p.staff_id IS NOT NULL) AS has_progress,
@@ -465,6 +466,20 @@ impl Db {
                      updated_at = now()
                  WHERE staff_id = $1 AND module_id = $2",
                 &[&staff_id, &module_id, &key, &result, &unlocked_segment],
+            )
+            .await?;
+        Ok(())
+    }
+
+    pub async fn mark_watched(&self, staff_id: &str, module_id: Uuid) -> anyhow::Result<()> {
+        let client = self.pool.get().await?;
+        client
+            .execute(
+                "UPDATE progress
+                 SET unlocked_segment = GREATEST(unlocked_segment, 1),
+                     updated_at = now()
+                 WHERE staff_id = $1 AND module_id = $2",
+                &[&staff_id, &module_id],
             )
             .await?;
         Ok(())
@@ -973,11 +988,17 @@ async fn apply_migrations(client: &mut deadpool_postgres::Client) -> anyhow::Res
 fn module_list_item(row: Row) -> ModuleListItem {
     let segment_results: Value = row.get("segment_results");
     let segment_count: i32 = row.get("segment_count");
+    let unlocked_segment: i32 = row.get("unlocked_segment");
     let has_progress: bool = row.get("has_progress");
     let resolved = segment_results
         .as_object()
         .map(|map| map.len())
         .unwrap_or(0) as i32;
+    let in_progress = if segment_count > 0 {
+        has_progress && resolved < segment_count
+    } else {
+        has_progress && unlocked_segment < 1
+    };
     ModuleListItem {
         id: row.get("id"),
         doc_id: row.get("doc_id"),
@@ -988,7 +1009,7 @@ fn module_list_item(row: Row) -> ModuleListItem {
         swp_last_completed: None,
         swp_next_due: None,
         last_completed_at: row.get("last_completed_at"),
-        in_progress: has_progress && segment_count > 0 && resolved < segment_count,
+        in_progress,
         position_seconds: row.get("position_seconds"),
         completed_segments: resolved.min(segment_count),
         segment_count,

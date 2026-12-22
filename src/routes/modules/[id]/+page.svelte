@@ -16,7 +16,12 @@
 	} from "lucide-svelte";
 	import StatusBadge, { type StatusTone } from "$lib/components/StatusBadge.svelte";
 	import { api } from "$lib/http";
-	import { formatTime, type AnswerResponse, type PlayState } from "$lib/player";
+	import {
+		formatTime,
+		learnerModuleTitle,
+		type AnswerResponse,
+		type PlayState,
+	} from "$lib/player";
 	import { loadStaff, type StaffSession } from "$lib/staff";
 
 	const moduleId = $derived(page.params.id ?? "");
@@ -45,14 +50,23 @@
 		play?.segments.find((segment) => segment.position === play?.unlocked_segment) ?? null,
 	);
 	const gatesDone = $derived(
-		!!play && play.segments.length > 0 && play.unlocked_segment >= play.segments.length,
+		!!play &&
+			(play.segments.length > 0
+				? play.unlocked_segment >= play.segments.length
+				: play.unlocked_segment >= 1),
 	);
 	const totalCheckpoints = $derived(play?.segments.length ?? 0);
 	const completedCheckpoints = $derived(
 		play ? Math.min(play.unlocked_segment, play.segments.length) : 0,
 	);
 	const progressPct = $derived(
-		totalCheckpoints > 0 ? Math.round((completedCheckpoints / totalCheckpoints) * 100) : 0,
+		totalCheckpoints > 0
+			? Math.round((completedCheckpoints / totalCheckpoints) * 100)
+			: gatesDone
+				? 100
+				: duration > 0
+					? Math.min(99, Math.round((maxWatched / duration) * 100))
+					: 0,
 	);
 
 	function allowedTime(): number {
@@ -346,6 +360,28 @@
 		}
 	}
 
+	async function markVideoWatched(forceAdmin = false) {
+		if (!play || !staff || play.segments.length > 0 || gatesDone || pending) return;
+		if (!forceAdmin && !play.can_seek && duration > 0 && maxWatched < duration - 2) {
+			return;
+		}
+		pending = true;
+		try {
+			await api(`/api/modules/${play.module_id}/watched`, {
+				method: "POST",
+				body: JSON.stringify({ staff_id: staff.staff_id }),
+			});
+			play.unlocked_segment = 1;
+			noticeTone = "compliant";
+			notice = "Video complete. Continue below to sign and finish this module.";
+		} catch (err) {
+			noticeTone = "critical";
+			notice = err instanceof Error ? err.message : "Could not record video completion";
+		} finally {
+			pending = false;
+		}
+	}
+
 	async function refresher() {
 		if (!staff || !moduleId) return;
 		pending = true;
@@ -395,13 +431,13 @@
 					dir="auto"
 					class="font-display text-[14px] font-semibold leading-[1.3] text-ink [overflow-wrap:anywhere]"
 				>
-					{play.title}
+					{learnerModuleTitle(play.title)}
 				</p>
 			</div>
 
 			<span class="shrink-0 rounded-full border border-navy-tint-border bg-navy-tint px-3 py-1 font-mono text-[12px] font-semibold text-navy tabular-nums">
 				{#if totalCheckpoints === 0}
-					No Checkpoints
+					{gatesDone ? "Video Watched" : "Watch to End"}
 				{:else if gatesDone}
 					All {totalCheckpoints} Done
 				{:else}
@@ -456,6 +492,15 @@
 						>
 							Show Checkpoint Quiz
 						</button>
+					{:else if totalCheckpoints === 0 && !gatesDone}
+						<button
+							type="button"
+							onclick={() => void markVideoWatched(true)}
+							disabled={pending}
+							class="btn btn-secondary h-[36px] border-info-border px-3 text-[12px] text-navy"
+						>
+							Mark Watched
+						</button>
 					{/if}
 				</div>
 			{/if}
@@ -500,6 +545,9 @@
 						onplay={() => {
 							paused = false;
 							if (quizOpen) videoEl?.pause();
+						}}
+						onended={() => {
+							void markVideoWatched(false);
 						}}
 					></video>
 				</div>
@@ -737,9 +785,15 @@
 
 			<!-- Segment Progress List -->
 			<section class="card-surface mx-auto w-full max-w-3xl p-5 space-y-3">
-				<h2 class="font-display text-[16px] font-semibold text-ink">Module Checkpoints</h2>
+				<h2 class="font-display text-[16px] font-semibold text-ink">
+					{play.segments.length === 0 ? "Module Completion" : "Module Checkpoints"}
+				</h2>
 				{#if play.segments.length === 0}
-					<p class="text-[14px] text-ink-secondary">No checkpoints configured for this module.</p>
+					<p class="text-[14px] text-ink-secondary">
+						{gatesDone
+							? "Video watched in full. Continue below to sign and complete this module."
+							: "Watch this training video to the end to unlock sign-off."}
+					</p>
 				{:else}
 					<ol class="divide-y divide-border-subtle">
 						{#each play.segments as segment}

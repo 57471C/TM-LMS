@@ -117,6 +117,13 @@ export function formatTime(seconds: number): string {
 	return `${minutes}:${remain.toString().padStart(2, "0")}`;
 }
 
+const LEARNER_TITLE_PREFIX = /^\s*vt\s*[-–—]\s*/i;
+
+export function learnerModuleTitle(title: string): string {
+	const stripped = title.replace(LEARNER_TITLE_PREFIX, "").trim();
+	return stripped || title;
+}
+
 export function bytesToBase64(bytes: Uint8Array): string {
 	let binary = "";
 	const chunk = 0x8000;

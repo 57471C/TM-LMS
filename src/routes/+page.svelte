@@ -16,7 +16,7 @@
 	import ModuleThumbnail from "$lib/components/ModuleThumbnail.svelte";
 	import StatusBadge from "$lib/components/StatusBadge.svelte";
 	import { api } from "$lib/http";
-	import { formatCount, formatTime } from "$lib/player";
+	import { formatCount, formatTime, learnerModuleTitle } from "$lib/player";
 	import { loadStaff, saveStaff, type StaffSession } from "$lib/staff";
 
 	type ModuleItem = {
@@ -225,7 +225,9 @@
 		list.sort((a, b) => {
 			const rankDiff = STATE_RANK[a.state] - STATE_RANK[b.state];
 			if (rankDiff !== 0) return rankDiff;
-			return a.item.title.localeCompare(b.item.title);
+			return learnerModuleTitle(a.item.title).localeCompare(
+				learnerModuleTitle(b.item.title),
+			);
 		});
 		return list;
 	});
@@ -631,7 +633,7 @@
 										dir="auto"
 										class="module-card-title font-display text-[16px] font-semibold leading-[1.35] tracking-[-0.01em] text-ink [overflow-wrap:anywhere]"
 									>
-										{item.title}
+										{learnerModuleTitle(item.title)}
 									</h2>
 								</div>
 							</div>
