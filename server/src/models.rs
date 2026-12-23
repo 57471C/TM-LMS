@@ -194,3 +194,82 @@ pub struct NewException {
     pub message: String,
     pub detail: Value,
 }
+
+#[derive(Debug, Clone)]
+pub struct SwpStatusCacheRow {
+    pub staff_id: String,
+    pub doc_id: String,
+    pub status: String,
+    pub last_completed: Option<String>,
+    pub next_due: Option<String>,
+    pub synced_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ProgressInsightRow {
+    pub staff_id: String,
+    pub module_id: Uuid,
+    pub cycle: i32,
+    pub unlocked_segment: i32,
+    pub segment_results: Value,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone)]
+pub struct CompletionInsightRow {
+    pub staff_id: String,
+    pub module_id: Uuid,
+    pub doc_id: String,
+    pub cycle: Option<i32>,
+    pub completed_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Attempt1PassRow {
+    pub staff_id: String,
+    pub module_id: Uuid,
+    pub cycle: i32,
+    pub passed: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct CheckpointAttemptRow {
+    pub staff_id: String,
+    pub staff_name: String,
+    pub work_area: String,
+    pub module_id: Uuid,
+    pub doc_id: String,
+    pub module_title: String,
+    pub segment_id: Uuid,
+    pub segment_position: i32,
+    pub segment_title: String,
+    pub cycle: i32,
+    pub attempt_number: i32,
+    pub passed: bool,
+    pub answers: Value,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone)]
+pub struct QuestionInsightMeta {
+    pub question_id: Uuid,
+    pub module_id: Uuid,
+    pub doc_id: String,
+    pub module_title: String,
+    pub segment_id: Uuid,
+    pub segment_position: i32,
+    pub segment_title: String,
+    pub question_position: i32,
+    pub prompt: String,
+    pub choices: Vec<String>,
+    pub correct_indices: Vec<i32>,
+}
+
+#[derive(Debug, Clone)]
+pub struct SegmentDropoffMeta {
+    pub module_id: Uuid,
+    pub doc_id: String,
+    pub module_title: String,
+    pub segment_position: i32,
+    pub segment_title: String,
+}

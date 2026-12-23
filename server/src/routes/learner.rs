@@ -94,6 +94,29 @@ pub(super) async fn list_modules(
             {
                 Ok(statuses) => {
                     swp_sync_available = true;
+                    let cache_rows: Vec<(String, String, Option<String>, Option<String>)> = statuses
+                        .iter()
+                        .filter(|s| !s.status.trim().is_empty())
+                        .map(|s| {
+                            (
+                                s.doc_id.to_string(),
+                                s.status.clone(),
+                                s.last_completed.clone(),
+                                s.next_due.clone(),
+                            )
+                        })
+                        .collect();
+                    if let Err(err) = state
+                        .db
+                        .upsert_swp_status_cache_batch(&employee.staff_id, &cache_rows)
+                        .await
+                    {
+                        tracing::warn!(
+                            ?err,
+                            staff_id = %employee.staff_id,
+                            "failed to cache SWP statuses"
+                        );
+                    }
                     for item in &mut modules {
                         if let Ok(doc_num) = item.doc_id.trim().parse::<i64>() {
                             if let Some(found) = statuses.iter().find(|s| s.doc_id == doc_num) {
@@ -399,6 +422,9 @@ pub(super) async fn answer_gate(
         }
         stored.push(json!({
             "question_id": question.id,
+            "prompt": question.prompt,
+            "choices": question.choices,
+            "correct_indices": expected,
             "chosen_indices": chosen,
         }));
     }
@@ -795,6 +821,37 @@ pub(super) async fn complete_module(
         }
         Err(err) => return Err(err.into()),
     };
+
+    let today = record
+        .completed_at
+        .with_timezone(&crate::integrations::business_offset())
+        .date_naive();
+    let last_completed = Some(today.format("%Y-%m-%d").to_string());
+    let next_due = module
+        .lifetime_months
+        .filter(|months| *months > 0)
+        .and_then(|months| today.checked_add_months(chrono::Months::new(months as u32)))
+        .map(|date| date.format("%Y-%m-%d").to_string());
+    if let Err(err) = state
+        .db
+        .upsert_swp_status_cache_batch(
+            &staff_id,
+            &[(
+                module.doc_id.trim().to_string(),
+                "Current".to_string(),
+                last_completed,
+                next_due,
+            )],
+        )
+        .await
+    {
+        tracing::warn!(
+            ?err,
+            staff_id = %staff_id,
+            doc_id = %module.doc_id,
+            "failed to update SWP status cache after completion"
+        );
+    }
 
     let mut swp_status = "skipped".to_string();
     let mut filehold_status = "skipped".to_string();

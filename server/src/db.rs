@@ -2,6 +2,7 @@ use std::path::PathBuf;
 use std::str::FromStr;
 
 use anyhow::Context;
+use chrono::{DateTime, Utc};
 use deadpool_postgres::{Manager, ManagerConfig, Pool, RecyclingMethod};
 use serde_json::Value;
 use tokio_postgres::Row;
@@ -1336,6 +1337,340 @@ impl Db {
             .execute("DELETE FROM admin_users WHERE id = $1", &[&id])
             .await?;
         Ok(n > 0)
+    }
+
+    pub async fn upsert_swp_status_cache_batch(
+        &self,
+        staff_id: &str,
+        rows: &[(String, String, Option<String>, Option<String>)],
+    ) -> anyhow::Result<()> {
+        if rows.is_empty() {
+            return Ok(());
+        }
+        let mut client = self.pool.get().await?;
+        let tx = client.transaction().await?;
+        for (doc_id, status, last_completed, next_due) in rows {
+            let doc_trimmed = doc_id.trim();
+            let status_trimmed = status.trim();
+            if doc_trimmed.is_empty() || status_trimmed.is_empty() {
+                continue;
+            }
+            let last_clean = last_completed
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let next_clean = next_due
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            tx.execute(
+                "INSERT INTO swp_status_cache
+                    (staff_id, doc_id, status, last_completed, next_due, synced_at)
+                 VALUES ($1, $2, $3, $4, $5, now())
+                 ON CONFLICT (staff_id, doc_id) DO UPDATE SET
+                    status = EXCLUDED.status,
+                    last_completed = EXCLUDED.last_completed,
+                    next_due = EXCLUDED.next_due,
+                    synced_at = now()",
+                &[
+                    &staff_id,
+                    &doc_trimmed,
+                    &status_trimmed,
+                    &last_clean,
+                    &next_clean,
+                ],
+            )
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    pub async fn list_all_employees(&self) -> anyhow::Result<Vec<Employee>> {
+        let client = self.pool.get().await?;
+        let rows = client
+            .query(
+                "SELECT staff_id, name, work_area FROM employees ORDER BY staff_id",
+                &[],
+            )
+            .await?;
+        Ok(rows
+            .into_iter()
+            .map(|row| Employee {
+                staff_id: row.get("staff_id"),
+                name: row.get("name"),
+                work_area: row.get("work_area"),
+            })
+            .collect())
+    }
+
+    pub async fn list_swp_status_cache(&self) -> anyhow::Result<Vec<SwpStatusCacheRow>> {
+        let client = self.pool.get().await?;
+        let rows = client
+            .query(
+                "SELECT staff_id, doc_id, status, last_completed, next_due, synced_at
+                 FROM swp_status_cache",
+                &[],
+            )
+            .await?;
+        Ok(rows
+            .into_iter()
+            .map(|row| SwpStatusCacheRow {
+                staff_id: row.get("staff_id"),
+                doc_id: row.get("doc_id"),
+                status: row.get("status"),
+                last_completed: row.get("last_completed"),
+                next_due: row.get("next_due"),
+                synced_at: row.get("synced_at"),
+            })
+            .collect())
+    }
+
+    pub async fn list_all_progress_for_insights(
+        &self,
+    ) -> anyhow::Result<Vec<ProgressInsightRow>> {
+        let client = self.pool.get().await?;
+        let rows = client
+            .query(
+                "SELECT staff_id, module_id, cycle, unlocked_segment, segment_results, updated_at
+                 FROM progress",
+                &[],
+            )
+            .await?;
+        Ok(rows
+            .into_iter()
+            .map(|row| ProgressInsightRow {
+                staff_id: row.get("staff_id"),
+                module_id: row.get("module_id"),
+                cycle: row.get("cycle"),
+                unlocked_segment: row.get("unlocked_segment"),
+                segment_results: row.get("segment_results"),
+                updated_at: row.get("updated_at"),
+            })
+            .collect())
+    }
+
+    pub async fn list_completions_for_insights(
+        &self,
+    ) -> anyhow::Result<Vec<CompletionInsightRow>> {
+        let client = self.pool.get().await?;
+        let rows = client
+            .query(
+                "SELECT staff_id, module_id, doc_id, cycle, completed_at
+                 FROM completions
+                 ORDER BY completed_at DESC",
+                &[],
+            )
+            .await?;
+        Ok(rows
+            .into_iter()
+            .map(|row| CompletionInsightRow {
+                staff_id: row.get("staff_id"),
+                module_id: row.get("module_id"),
+                doc_id: row.get("doc_id"),
+                cycle: row.get("cycle"),
+                completed_at: row.get("completed_at"),
+            })
+            .collect())
+    }
+
+    pub async fn list_module_segment_counts(&self) -> anyhow::Result<Vec<(Uuid, i32)>> {
+        let client = self.pool.get().await?;
+        let rows = client
+            .query(
+                "SELECT module_id, COUNT(*)::int AS n FROM segments GROUP BY module_id",
+                &[],
+            )
+            .await?;
+        Ok(rows
+            .into_iter()
+            .map(|row| (row.get("module_id"), row.get("n")))
+            .collect())
+    }
+
+    pub async fn count_open_exceptions(
+        &self,
+        work_area: Option<&str>,
+        module_id: Option<Uuid>,
+    ) -> anyhow::Result<i64> {
+        let client = self.pool.get().await?;
+        let area = work_area
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let row = client
+            .query_one(
+                "SELECT COUNT(*)::bigint AS n
+                 FROM exceptions ex
+                 LEFT JOIN employees e ON LOWER(e.staff_id) = LOWER(ex.staff_id)
+                 WHERE ex.resolved_at IS NULL
+                   AND ($1::text IS NULL OR LOWER(COALESCE(e.work_area, '')) = LOWER($1))
+                   AND ($2::uuid IS NULL OR ex.module_id = $2)",
+                &[&area, &module_id],
+            )
+            .await?;
+        Ok(row.get("n"))
+    }
+
+    pub async fn list_attempt_1_pass_flags(
+        &self,
+        since: Option<DateTime<Utc>>,
+        module_id: Option<Uuid>,
+    ) -> anyhow::Result<Vec<Attempt1PassRow>> {
+        let client = self.pool.get().await?;
+        let rows = client
+            .query(
+                "SELECT qa.staff_id, s.module_id, qa.cycle, qa.passed
+                 FROM quiz_attempts qa
+                 JOIN segments s ON s.id = qa.segment_id
+                 WHERE qa.attempt_number = 1
+                   AND ($1::timestamptz IS NULL OR qa.created_at >= $1)
+                   AND ($2::uuid IS NULL OR s.module_id = $2)",
+                &[&since, &module_id],
+            )
+            .await?;
+        Ok(rows
+            .into_iter()
+            .map(|row| Attempt1PassRow {
+                staff_id: row.get("staff_id"),
+                module_id: row.get("module_id"),
+                cycle: row.get("cycle"),
+                passed: row.get("passed"),
+            })
+            .collect())
+    }
+
+    pub async fn list_checkpoint_attempts(
+        &self,
+        since: Option<DateTime<Utc>>,
+        work_area: Option<&str>,
+        module_id: Option<Uuid>,
+    ) -> anyhow::Result<Vec<CheckpointAttemptRow>> {
+        let client = self.pool.get().await?;
+        let area = work_area
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let rows = client
+            .query(
+                "SELECT qa.staff_id,
+                        COALESCE(e.name, '') AS staff_name,
+                        COALESCE(e.work_area, '') AS work_area,
+                        s.module_id,
+                        m.doc_id,
+                        m.title AS module_title,
+                        qa.segment_id,
+                        s.position AS segment_position,
+                        s.title AS segment_title,
+                        qa.cycle,
+                        qa.attempt_number,
+                        qa.passed,
+                        qa.answers,
+                        qa.created_at
+                 FROM quiz_attempts qa
+                 JOIN segments s ON s.id = qa.segment_id
+                 JOIN modules m ON m.id = s.module_id
+                 LEFT JOIN employees e ON LOWER(e.staff_id) = LOWER(qa.staff_id)
+                 WHERE ($1::timestamptz IS NULL OR qa.created_at >= $1)
+                   AND ($2::text IS NULL OR LOWER(COALESCE(e.work_area, '')) = LOWER($2))
+                   AND ($3::uuid IS NULL OR s.module_id = $3)
+                 ORDER BY qa.created_at ASC",
+                &[&since, &area, &module_id],
+            )
+            .await?;
+        Ok(rows
+            .into_iter()
+            .map(|row| CheckpointAttemptRow {
+                staff_id: row.get("staff_id"),
+                staff_name: row.get("staff_name"),
+                work_area: row.get("work_area"),
+                module_id: row.get("module_id"),
+                doc_id: row.get("doc_id"),
+                module_title: row.get("module_title"),
+                segment_id: row.get("segment_id"),
+                segment_position: row.get("segment_position"),
+                segment_title: row.get("segment_title"),
+                cycle: row.get("cycle"),
+                attempt_number: row.get("attempt_number"),
+                passed: row.get("passed"),
+                answers: row.get("answers"),
+                created_at: row.get("created_at"),
+            })
+            .collect())
+    }
+
+    pub async fn list_questions_for_insights(
+        &self,
+        module_id: Option<Uuid>,
+    ) -> anyhow::Result<Vec<QuestionInsightMeta>> {
+        let client = self.pool.get().await?;
+        let rows = client
+            .query(
+                "SELECT q.id AS question_id,
+                        s.module_id,
+                        m.doc_id,
+                        m.title AS module_title,
+                        q.segment_id,
+                        s.position AS segment_position,
+                        s.title AS segment_title,
+                        q.position AS question_position,
+                        q.prompt,
+                        q.choices,
+                        q.correct_indices
+                 FROM questions q
+                 JOIN segments s ON s.id = q.segment_id
+                 JOIN modules m ON m.id = s.module_id
+                 WHERE ($1::uuid IS NULL OR s.module_id = $1)
+                 ORDER BY m.title, s.position, q.position",
+                &[&module_id],
+            )
+            .await?;
+        Ok(rows
+            .into_iter()
+            .map(|row| QuestionInsightMeta {
+                question_id: row.get("question_id"),
+                module_id: row.get("module_id"),
+                doc_id: row.get("doc_id"),
+                module_title: row.get("module_title"),
+                segment_id: row.get("segment_id"),
+                segment_position: row.get("segment_position"),
+                segment_title: row.get("segment_title"),
+                question_position: row.get("question_position"),
+                prompt: row.get("prompt"),
+                choices: string_list(row.get("choices")),
+                correct_indices: row.get("correct_indices"),
+            })
+            .collect())
+    }
+
+    pub async fn list_segments_for_dropoffs(
+        &self,
+        module_id: Option<Uuid>,
+    ) -> anyhow::Result<Vec<SegmentDropoffMeta>> {
+        let client = self.pool.get().await?;
+        let rows = client
+            .query(
+                "SELECT s.module_id,
+                        m.doc_id,
+                        m.title AS module_title,
+                        s.position AS segment_position,
+                        s.title AS segment_title
+                 FROM segments s
+                 JOIN modules m ON m.id = s.module_id
+                 WHERE ($1::uuid IS NULL OR s.module_id = $1)",
+                &[&module_id],
+            )
+            .await?;
+        Ok(rows
+            .into_iter()
+            .map(|row| SegmentDropoffMeta {
+                module_id: row.get("module_id"),
+                doc_id: row.get("doc_id"),
+                module_title: row.get("module_title"),
+                segment_position: row.get("segment_position"),
+                segment_title: row.get("segment_title"),
+            })
+            .collect())
     }
 }
 

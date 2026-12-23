@@ -3,6 +3,7 @@
 	import {
 		AlertTriangle,
 		ArrowLeft,
+		BarChart3,
 		CheckCircle2,
 		Download,
 		FileCheck2,
@@ -22,6 +23,7 @@
 	import { api } from "$lib/http";
 	import { toast } from "$lib/toast.svelte";
 	import AdminUsersTab from "./AdminUsersTab.svelte";
+	import InsightsTab from "./InsightsTab.svelte";
 	import IntegrationsTab from "./IntegrationsTab.svelte";
 	import ModuleEditorModal from "./ModuleEditorModal.svelte";
 
@@ -77,7 +79,7 @@
 		created_at: string;
 		updated_at: string;
 	};
-	type AdminTab = "modules" | "records" | "exceptions" | "settings" | "users" | "maintenance";
+	type AdminTab = "modules" | "insights" | "records" | "exceptions" | "settings" | "users" | "maintenance";
 
 	const RECORDS_PAGE_SIZE = 200;
 
@@ -131,6 +133,7 @@
 	);
 	const moduleById = $derived(new Map(modules.map((item) => [item.id, item])));
 	const tabTitle = $derived.by(() => {
+		if (activeTab === "insights") return "Training Insights";
 		if (activeTab === "records") return "Completion Records";
 		if (activeTab === "exceptions") return "External Sync Exceptions";
 		if (activeTab === "settings") return "Integrations & Storage";
@@ -536,6 +539,21 @@
 
 						<button
 							type="button"
+							onclick={() => (activeTab = "insights")}
+							class={`btn w-full justify-between px-3 py-2 text-[14px] ${
+								activeTab === "insights"
+									? "border border-navy-tint-border bg-navy-tint font-semibold text-navy shadow-[0_1px_2px_rgba(15,23,42,0.05)]"
+									: "border border-transparent font-medium text-ink-secondary hover:bg-surface-alt hover:text-ink"
+							}`}
+						>
+							<span class="flex items-center gap-2.5">
+								<BarChart3 class="h-4 w-4 shrink-0" strokeWidth={2} aria-hidden="true" />
+								<span>Insights</span>
+							</span>
+						</button>
+
+						<button
+							type="button"
 							onclick={() => (activeTab = "records")}
 							class={`btn w-full justify-between px-3 py-2 text-[14px] ${
 								activeTab === "records"
@@ -689,6 +707,17 @@
 					}`}
 				>
 					Modules ({modules.length})
+				</button>
+				<button
+					type="button"
+					onclick={() => (activeTab = "insights")}
+					class={`btn h-[36px] px-3 text-[12px] whitespace-nowrap ${
+						activeTab === "insights"
+							? "border border-navy-tint-border bg-navy-tint text-navy"
+							: "btn-secondary"
+					}`}
+				>
+					Insights
 				</button>
 				<button
 					type="button"
@@ -865,6 +894,12 @@
 							</div>
 						</div>
 					{/if}
+				{:else if activeTab === "insights"}
+					<InsightsTab
+						{modules}
+						{availableWorkAreas}
+						onerror={(msg) => (error = msg)}
+					/>
 				{:else if activeTab === "records"}
 					<div class="space-y-4">
 						<form

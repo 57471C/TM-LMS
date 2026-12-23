@@ -1,4 +1,5 @@
 mod admin;
+mod insights;
 mod learner;
 mod sync;
 
@@ -97,6 +98,11 @@ pub fn app(state: AppState) -> Router {
         .route(
             "/api/admin/modules/{id}/visible",
             post(admin::set_module_visible),
+        )
+        .route("/api/admin/insights/rollout", get(insights::rollout))
+        .route(
+            "/api/admin/insights/checkpoints",
+            get(insights::checkpoints),
         )
         .route("/api/admin/staff", get(admin::admin_search_staff))
         .route("/api/admin/staff/lookup", post(admin::admin_lookup_staff))
