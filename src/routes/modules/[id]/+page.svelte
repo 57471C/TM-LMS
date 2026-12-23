@@ -7,7 +7,6 @@
 		Check,
 		CheckCircle2,
 		Info,
-		ListChecks,
 		Loader2,
 		Maximize2,
 		Minimize2,
@@ -17,7 +16,7 @@
 		RotateCw,
 		X,
 	} from "lucide-svelte";
-	import StatusBadge, { type StatusTone } from "$lib/components/StatusBadge.svelte";
+	import StatusBadge from "$lib/components/StatusBadge.svelte";
 	import { api } from "$lib/http";
 	import {
 		formatTime,
@@ -34,13 +33,17 @@
 	let play = $state<PlayState | null>(null);
 	let error = $state("");
 	let notice = $state("");
-	let noticeTone = $state<"info" | "compliant" | "critical">("info");
+	let renderedNotice = $state("");
+	let renderedNoticeTone = $state<"info" | "compliant" | "critical">("info");
+	let submitFeedback = $state<"pass" | "fail-restart" | "fail-cross" | null>(null);
+	let submitBeatTimer: ReturnType<typeof setTimeout> | null = null;
+	let noticeAutoTimer: ReturnType<typeof setTimeout> | null = null;
+	let resumeTimer: ReturnType<typeof setTimeout> | null = null;
 	let pending = $state(false);
 	let quizOpen = $state(false);
 	let stageEl = $state<HTMLDivElement | null>(null);
 	let isFullscreen = $state(false);
 	let fullscreenSupported = $state(false);
-	let drawerOpen = $state(false);
 	let videoEnded = $state(false);
 	let renderedQuizSegment = $state<PlaySegment | null>(null);
 	let quizScrollEl = $state<HTMLDivElement | null>(null);
@@ -83,6 +86,134 @@
 					: 0,
 	);
 
+	type StepDotState = "passed" | "failed" | "current" | "upcoming";
+	type StepDot = { key: string; label: string; state: StepDotState };
+
+	const stepDots = $derived.by((): StepDot[] => {
+		const currentPlay = play;
+		if (!currentPlay || currentPlay.segments.length > 8) return [];
+		if (currentPlay.segments.length === 0) {
+			return [
+				{
+					key: "watch",
+					label: gatesDone ? "Video watched" : "Watch video",
+					state: gatesDone ? "passed" : "current",
+				},
+				{
+					key: "sign",
+					label: cycleCompleted
+						? "Signed off"
+						: canSignOff
+							? "Sign-off ready"
+							: "Sign-off",
+					state: cycleCompleted ? "passed" : canSignOff ? "current" : "upcoming",
+				},
+			];
+		}
+		const dots: StepDot[] = currentPlay.segments.map((segment) => {
+			const result = currentPlay.segment_results[String(segment.position)];
+			const state: StepDotState =
+				result === "tick"
+					? "passed"
+					: result === "cross"
+						? "failed"
+						: !gatesDone && currentPlay.unlocked_segment === segment.position
+							? "current"
+							: "upcoming";
+			return {
+				key: segment.id,
+				label: `Checkpoint ${segment.position + 1}: ${segment.title}`,
+				state,
+			};
+		});
+		dots.push({
+			key: "sign",
+			label: cycleCompleted ? "Signed off" : canSignOff ? "Sign-off ready" : "Sign-off",
+			state: cycleCompleted ? "passed" : canSignOff ? "current" : "upcoming",
+		});
+		return dots;
+	});
+
+	const totalSteps = $derived(totalCheckpoints === 0 ? 2 : totalCheckpoints + 1);
+	const currentStep = $derived(
+		cycleCompleted
+			? totalSteps
+			: gatesDone
+				? totalSteps
+				: totalCheckpoints === 0
+					? 1
+					: Math.min(completedCheckpoints + 1, totalCheckpoints),
+	);
+
+	function prefersReducedMotion(): boolean {
+		return (
+			typeof window !== "undefined" &&
+			window.matchMedia("(prefers-reduced-motion: reduce)").matches
+		);
+	}
+
+	function clearSubmitBeat() {
+		if (submitBeatTimer) {
+			clearTimeout(submitBeatTimer);
+			submitBeatTimer = null;
+		}
+	}
+
+	function clearNoticeTimer() {
+		if (noticeAutoTimer) {
+			clearTimeout(noticeAutoTimer);
+			noticeAutoTimer = null;
+		}
+	}
+
+	function showNotice(
+		message: string,
+		tone: "info" | "compliant" | "critical",
+		autoDismissMs = 0,
+	) {
+		clearNoticeTimer();
+		notice = message;
+		renderedNoticeTone = tone;
+		renderedNotice = message;
+		if (autoDismissMs > 0) {
+			noticeAutoTimer = setTimeout(() => {
+				notice = "";
+				noticeAutoTimer = null;
+			}, autoDismissMs);
+		}
+	}
+
+	function clearNotice() {
+		clearNoticeTimer();
+		notice = "";
+	}
+
+	function cancelPendingResume() {
+		if (resumeTimer) {
+			clearTimeout(resumeTimer);
+			resumeTimer = null;
+		}
+	}
+
+	function resumeVideoAfterOverlay(targetTime?: number) {
+		cancelPendingResume();
+		if (!videoEl) return;
+		if (typeof targetTime === "number") {
+			videoEl.currentTime = targetTime;
+		}
+		const delayMs = prefersReducedMotion() ? 0 : 180;
+		if (delayMs === 0) {
+			void videoEl.play();
+			return;
+		}
+		resumeTimer = setTimeout(() => {
+			resumeTimer = null;
+			if (!quizOpen && !videoEnded && videoEl) {
+				void videoEl.play();
+			}
+		}, delayMs);
+	}
+
 	function allowedTime(): number {
 		if (!play) return 0;
 		if (play.can_seek) {
@@ -112,12 +243,16 @@
 	}
 
 	function closeQuiz() {
+		clearSubmitBeat();
 		quizOpen = false;
 	}
 
 	function openQuiz() {
 		if (!active || quizOpen) return;
-		drawerOpen = false;
+		clearSubmitBeat();
+		cancelPendingResume();
+		clearNotice();
+		submitFeedback = null;
 		videoEnded = false;
 		renderedQuizSegment = active;
 		quizOpen = true;
@@ -176,17 +311,13 @@
 		const onFullscreenChange = () => {
 			isFullscreen = document.fullscreenElement === stageEl;
 		};
-		const onKeydown = (event: KeyboardEvent) => {
-			if (event.key === "Escape" && drawerOpen) {
-				drawerOpen = false;
-			}
-		};
 		document.addEventListener("fullscreenchange", onFullscreenChange);
-		document.addEventListener("keydown", onKeydown);
 		void boot();
 		return () => {
 			document.removeEventListener("fullscreenchange", onFullscreenChange);
-			document.removeEventListener("keydown", onKeydown);
+			clearSubmitBeat();
+			clearNoticeTimer();
+			cancelPendingResume();
 		};
 	});
 
@@ -278,6 +409,7 @@
 
 	function onScrub(event: Event) {
 		if (!videoEl || !play || quizOpen) return;
+		cancelPendingResume();
 		const input = event.currentTarget as HTMLInputElement;
 		const value = Number(input.value);
 		const next = play.can_seek ? value : Math.min(value, allowedTime());
@@ -289,6 +421,7 @@
 
 	function togglePlay() {
 		if (!videoEl || quizOpen) return;
+		cancelPendingResume();
 		if (videoEnded) {
 			videoEnded = false;
 			if (duration > 0 && videoEl.currentTime >= duration - 0.25) {
@@ -301,6 +434,7 @@
 
 	function skip(delta: number) {
 		if (!videoEl || !play || quizOpen) return;
+		cancelPendingResume();
 		const target = Math.max(0, videoEl.currentTime + delta);
 		const next = play.can_seek ? target : Math.min(target, allowedTime());
 		videoEl.currentTime = next;
@@ -329,13 +463,15 @@
 		}
 		if (Object.keys(nextErrors).length > 0) {
 			questionErrors = nextErrors;
-			noticeTone = "critical";
-			notice = "Complete each highlighted question before submitting this checkpoint.";
+			showNotice(
+				"Complete each highlighted question before submitting this checkpoint.",
+				"critical",
+			);
 			return;
 		}
 		questionErrors = {};
 		pending = true;
-		notice = "";
+		clearNotice();
 		try {
 			const result = await api<AnswerResponse>(`/api/modules/${play.module_id}/answer`, {
 				method: "POST",
@@ -350,18 +486,26 @@
 			});
 			const checkpointAt = active.gate_seconds;
 			const segmentPosition = active.position;
+			const beatMs = prefersReducedMotion() ? 0 : 180;
 			if (result.action === "restart") {
-				noticeTone = "critical";
-				notice = "Not passed. This segment will play again from the start. One try left.";
 				play.unlocked_segment = result.unlocked_segment;
 				maxWatched = result.restart_at_seconds;
 				lastPlaybackTime = result.restart_at_seconds;
 				current = result.restart_at_seconds;
-				closeQuiz();
-				if (videoEl) {
-					videoEl.currentTime = result.restart_at_seconds;
-					void videoEl.play();
-				}
+				submitFeedback = "fail-restart";
+				const finishRestart = () => {
+					submitBeatTimer = null;
+					pending = false;
+					if (!quizOpen) return;
+					showNotice(
+						"Not passed. This segment will play again from the start. One try left.",
+						"critical",
+					);
+					closeQuiz();
+					resumeVideoAfterOverlay(result.restart_at_seconds);
+				};
+				if (beatMs === 0) finishRestart();
+				else submitBeatTimer = setTimeout(finishRestart, beatMs);
 				return;
 			}
 			play.segment_results = {
@@ -369,25 +513,39 @@
 				[String(segmentPosition)]: result.segment_result ?? "cross",
 			};
 			play.unlocked_segment = result.unlocked_segment;
-			noticeTone = result.segment_result === "tick" ? "compliant" : "critical";
-			notice =
-				result.segment_result === "tick"
-					? "Checkpoint passed. Continuing playback."
-					: "Not passed. This checkpoint is marked with a cross. The video can continue.";
-			closeQuiz();
-			if (videoEl) {
-				const nextTime = Math.min(videoEl.duration || checkpointAt, checkpointAt + 0.05);
-				maxWatched = Math.max(maxWatched, nextTime);
-				lastPlaybackTime = nextTime;
-				current = nextTime;
-				if (videoEl.currentTime >= checkpointAt - 0.05) videoEl.currentTime = nextTime;
-				void videoEl.play();
-			}
+			const passed = result.segment_result === "tick";
+			submitFeedback = passed ? "pass" : "fail-cross";
+			const finishContinue = () => {
+				submitBeatTimer = null;
+				pending = false;
+				if (!quizOpen) return;
+				showNotice(
+					passed
+						? "Checkpoint passed. Continuing playback."
+						: "Not passed. This checkpoint is marked with a cross. The video can continue.",
+					passed ? "compliant" : "critical",
+					passed ? 4500 : 0,
+				);
+				closeQuiz();
+				if (videoEl) {
+					const nextTime = Math.min(videoEl.duration || checkpointAt, checkpointAt + 0.05);
+					maxWatched = Math.max(maxWatched, nextTime);
+					lastPlaybackTime = nextTime;
+					current = nextTime;
+					resumeVideoAfterOverlay(
+						videoEl.currentTime >= checkpointAt - 0.05 ? nextTime : undefined,
+					);
+				}
+			};
+			if (beatMs === 0) finishContinue();
+			else submitBeatTimer = setTimeout(finishContinue, beatMs);
 		} catch (err) {
-			noticeTone = "critical";
-			notice = err instanceof Error ? err.message : "Could not submit this checkpoint";
-		} finally {
 			pending = false;
+			submitFeedback = null;
+			showNotice(
+				err instanceof Error ? err.message : "Could not submit this checkpoint",
+				"critical",
+			);
 		}
 	}
 
@@ -404,11 +562,16 @@
 			});
 			play.unlocked_segment = 1;
 			videoEnded = true;
-			noticeTone = "compliant";
-			notice = "Video complete. Continue below to sign and finish this module.";
+			showNotice(
+				"Video complete. Continue below to sign and finish this module.",
+				"compliant",
+				4500,
+			);
 		} catch (err) {
-			noticeTone = "critical";
-			notice = err instanceof Error ? err.message : "Could not record video completion";
+			showNotice(
+				err instanceof Error ? err.message : "Could not record video completion",
+				"critical",
+			);
 		} finally {
 			pending = false;
 		}
@@ -416,9 +579,12 @@
 
 	async function refresher() {
 		if (!staff || !moduleId) return;
+		clearSubmitBeat();
+		cancelPendingResume();
+		clearNotice();
+		submitFeedback = null;
 		pending = true;
 		error = "";
-		notice = "";
 		videoEnded = false;
 		closeQuiz();
 		try {
@@ -438,14 +604,6 @@
 		} finally {
 			pending = false;
 		}
-	}
-
-	function segmentStatus(position: number): { tone: StatusTone; label: string } {
-		const result = play?.segment_results[String(position)];
-		if (result === "tick") return { tone: "compliant", label: "Passed" };
-		if (result === "cross") return { tone: "critical", label: "Not Passed" };
-		if (play?.unlocked_segment === position) return { tone: "info", label: "Current" };
-		return { tone: "pending", label: "Waiting" };
 	}
 </script>
 
@@ -474,29 +632,51 @@
 					</p>
 				</div>
 
-				<div class="flex shrink-0 items-center gap-1.5">
-					<span class="rounded-full border border-navy-tint-border bg-navy-tint px-2.5 py-1 font-mono text-[11px] font-semibold text-navy tabular-nums">
-						{#if totalCheckpoints === 0}
-							{gatesDone ? "Video Watched" : "Watch to End"}
-						{:else if gatesDone}
-							All {totalCheckpoints} Done
-						{:else}
-							<span class="sm:hidden">CP {Math.min(completedCheckpoints + 1, totalCheckpoints)}/{totalCheckpoints}</span>
-							<span class="hidden sm:inline">Checkpoint {Math.min(completedCheckpoints + 1, totalCheckpoints)} of {totalCheckpoints}</span>
-						{/if}
-					</span>
-					{#if totalCheckpoints > 0 || play.has_completion || gatesDone}
-						<button
-							type="button"
-							onclick={() => (drawerOpen = !drawerOpen)}
-							aria-expanded={drawerOpen}
-							class={`btn btn-secondary h-[38px] shrink-0 px-2.5 text-[12px] ${
-								drawerOpen ? "border-navy-tint-border bg-navy-tint text-navy" : ""
-							}`}
-						>
-							<ListChecks class="h-4 w-4 shrink-0" strokeWidth={2} aria-hidden="true" />
-							<span class="hidden sm:inline">{totalCheckpoints > 0 ? "Checkpoints" : "Status"}</span>
-						</button>
+				<div
+					role="group"
+					aria-label={cycleCompleted ? "Module complete" : `Step ${currentStep} of ${totalSteps}`}
+					class="flex shrink-0 items-center gap-2"
+				>
+					{#if stepDots.length > 0}
+						<div class="flex items-center gap-1.5" aria-hidden="true">
+							{#each stepDots as dot (dot.key)}
+								<span
+									title={dot.label}
+									class={`step-dot relative flex h-3 w-3 items-center justify-center rounded-full border-2 ${
+										dot.state === "passed"
+											? "border-compliant bg-compliant"
+											: dot.state === "failed"
+												? "border-critical bg-critical"
+												: dot.state === "current"
+													? "scale-110 border-navy bg-navy-tint"
+													: "border-border bg-surface"
+									}`}
+								>
+									<span
+										class={`step-dot-core h-1.5 w-1.5 rounded-full bg-navy ${
+											dot.state === "current" ? "scale-100 opacity-100" : "scale-75 opacity-0"
+										}`}
+									></span>
+								</span>
+							{/each}
+						</div>
+						<span class="font-mono text-[11px] font-semibold text-ink-secondary tabular-nums">
+							{#if cycleCompleted}
+								Done
+							{:else}
+								<span class="sm:hidden">{currentStep}/{totalSteps}</span>
+								<span class="hidden sm:inline">Step {currentStep} of {totalSteps}</span>
+							{/if}
+						</span>
+					{:else}
+						<span class="rounded-full border border-navy-tint-border bg-navy-tint px-2.5 py-1 font-mono text-[11px] font-semibold text-navy tabular-nums">
+							{#if gatesDone}
+								All {totalCheckpoints} Done
+							{:else}
+								<span class="sm:hidden">CP {Math.min(completedCheckpoints + 1, totalCheckpoints)}/{totalCheckpoints}</span>
+								<span class="hidden sm:inline">Checkpoint {Math.min(completedCheckpoints + 1, totalCheckpoints)} of {totalCheckpoints}</span>
+							{/if}
+						</span>
 					{/if}
 				</div>
 			{/if}
@@ -536,31 +716,32 @@
 		</div>
 	{/if}
 
-	{#if notice}
-		<div
-			role="alert"
-			class={`flex shrink-0 items-center justify-between gap-2 border-b px-3 py-1.5 text-[13px] font-medium sm:px-4 ${
-				noticeTone === "compliant"
-					? "border-compliant-border bg-compliant-bg text-compliant"
-					: noticeTone === "critical"
-						? "border-critical-border bg-critical-bg text-critical"
-						: "border-info-border bg-info-bg text-info"
-			}`}
-		>
-			<span class="min-w-0 flex-1">{notice}</span>
-			<button
-				type="button"
-				onclick={() => (notice = "")}
-				aria-label="Dismiss message"
-				class="btn h-7 w-7 shrink-0 p-0 hover:bg-black/5"
-			>
-				<X class="h-4 w-4" strokeWidth={2} aria-hidden="true" />
-			</button>
-		</div>
-	{/if}
-
 	<!-- Middle Stage -->
 	<div class="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+		<div class="pointer-events-none absolute inset-x-0 top-3 z-30 flex justify-center px-3 sm:px-4">
+			<div
+				role="alert"
+				data-open={notice ? "true" : "false"}
+				inert={!notice}
+				class={`stage-notice flex w-full max-w-2xl items-center justify-between gap-2.5 rounded-lg border px-3.5 py-2 text-[13px] font-medium shadow-[0_10px_15px_-3px_rgba(15,23,42,0.10),0_4px_6px_-4px_rgba(15,23,42,0.05)] ${
+					renderedNoticeTone === "compliant"
+						? "border-compliant-border bg-compliant-bg text-compliant"
+						: renderedNoticeTone === "critical"
+							? "border-critical-border bg-critical-bg text-critical"
+							: "border-info-border bg-info-bg text-info"
+				}`}
+			>
+				<span class="min-w-0 flex-1">{renderedNotice}</span>
+				<button
+					type="button"
+					onclick={clearNotice}
+					aria-label="Dismiss message"
+					class="btn h-7 w-7 shrink-0 p-0 hover:bg-black/5"
+				>
+					<X class="h-4 w-4" strokeWidth={2} aria-hidden="true" />
+				</button>
+			</div>
+		</div>
 		{#if error}
 			<main class="relative flex min-h-0 flex-1 flex-col overflow-hidden">
 				<div class="flex min-h-0 flex-1 items-center justify-center p-4">
@@ -770,7 +951,13 @@
 			>
 				{#if renderedQuizSegment}
 					<form
-						class="stage-panel-card card-surface my-auto w-full max-w-3xl space-y-5 border-2 border-navy p-5 shadow-[0_18px_48px_rgba(2,22,61,0.38)] sm:p-6"
+						class={`stage-panel-card card-surface my-auto w-full max-w-3xl space-y-5 border-2 p-5 shadow-[0_18px_48px_rgba(2,22,61,0.38)] sm:p-6 ${
+							submitFeedback === "pass"
+								? "border-compliant"
+								: submitFeedback
+									? "border-critical"
+									: "border-navy"
+						}`}
 						onsubmit={(event) => {
 							event.preventDefault();
 							void submitQuiz();
@@ -788,7 +975,18 @@
 									{renderedQuizSegment.title}
 								</h2>
 							</div>
-							<StatusBadge tone="info" label="Quiz Required" />
+							<StatusBadge
+								tone={submitFeedback === "pass" ? "compliant" : submitFeedback ? "critical" : "info"}
+								label={
+									submitFeedback === "pass"
+										? "Passed"
+										: submitFeedback === "fail-restart"
+											? "Retry Required"
+											: submitFeedback === "fail-cross"
+												? "Not Passed"
+												: "Quiz Required"
+								}
+							/>
 						</div>
 
 						{#each renderedQuizSegment.questions as question, qIndex}
@@ -902,9 +1100,20 @@
 								<button
 									type="submit"
 									disabled={pending}
-									class="btn btn-primary h-[44px] px-5 text-[14px]"
+									class={`btn h-[44px] px-5 text-[14px] ${
+										submitFeedback === "pass"
+											? "btn-success"
+											: submitFeedback
+												? "btn-destructive"
+												: "btn-primary"
+									}`}
 								>
-									{#if pending}
+									{#if submitFeedback === "pass"}
+										<CheckCircle2 class="h-4 w-4" strokeWidth={2} aria-hidden="true" />
+										<span>Passed</span>
+									{:else if submitFeedback}
+										<span>Not Passed</span>
+									{:else if pending}
 										<Loader2 class="h-4 w-4 animate-spin" strokeWidth={2} aria-hidden="true" />
 										<span>Checking…</span>
 									{:else}
@@ -971,90 +1180,6 @@
 				</div>
 			</div>
 
-			<!-- Checkpoints Slide-Over Drawer -->
-			{#if drawerOpen}
-				<button
-					type="button"
-					class="absolute inset-0 z-30 cursor-default bg-ink/25"
-					aria-label="Close checkpoints"
-					onclick={() => (drawerOpen = false)}
-				></button>
-				<aside
-					aria-label={totalCheckpoints === 0 ? "Module Status" : "Module Checkpoints"}
-					class="absolute top-0 right-0 bottom-0 z-40 flex w-full max-w-sm flex-col border-l border-border bg-surface shadow-xl"
-				>
-					<div class="flex items-center justify-between gap-2 border-b border-border-subtle px-4 py-3">
-						<h2 class="font-display text-[15px] font-semibold text-ink">
-							{totalCheckpoints === 0 ? "Module Status" : "Module Checkpoints"}
-						</h2>
-						<button
-							type="button"
-							onclick={() => (drawerOpen = false)}
-							class="btn btn-secondary h-[36px] px-3 text-[12px]"
-						>
-							<X class="h-3.5 w-3.5" strokeWidth={2} aria-hidden="true" />
-							<span>Close</span>
-						</button>
-					</div>
-
-					<div class="flex-1 overflow-y-auto p-4">
-						{#if play.segments.length === 0}
-							<p class="text-[14px] leading-[1.55] text-ink-secondary">
-								{#if cycleCompleted}
-									This attempt is already signed off. Start a refresher to complete this module again.
-								{:else if gatesDone}
-									Video watched in full. Continue below to sign and complete this module.
-								{:else}
-									Watch this training video to the end to unlock sign-off.
-								{/if}
-							</p>
-						{:else}
-							<ol class="divide-y divide-border-subtle">
-								{#each play.segments as segment}
-									{@const status = segmentStatus(segment.position)}
-									<li class="flex flex-wrap items-start justify-between gap-3 py-3">
-										<div class="min-w-0 flex-1">
-											<p
-												dir="auto"
-												class="text-[14px] font-medium leading-[1.35] text-ink [overflow-wrap:anywhere]"
-											>
-												{segment.title}
-											</p>
-											<p class="mt-0.5 font-mono text-[12px] text-ink-muted tabular-nums">
-												{formatTime(segment.start_seconds)} – {formatTime(segment.gate_seconds)}
-											</p>
-										</div>
-										<StatusBadge tone={status.tone} label={status.label} />
-									</li>
-								{/each}
-							</ol>
-						{/if}
-					</div>
-
-					{#if gatesDone || play.has_completion}
-						<div class="flex flex-wrap items-center gap-2 border-t border-border-subtle bg-canvas p-4">
-							{#if canSignOff}
-								<a
-									href={`/modules/${play.module_id}/sign`}
-									class="btn btn-success h-[44px] flex-1 px-4 text-[14px]"
-								>
-									<span>Sign and Finish</span>
-									<ArrowRight class="h-4 w-4" strokeWidth={2} aria-hidden="true" />
-								</a>
-							{/if}
-							<button
-								type="button"
-								onclick={() => void refresher()}
-								disabled={pending}
-								class="btn btn-secondary h-[44px] px-4 text-[14px]"
-							>
-								<RotateCcw class="h-4 w-4" strokeWidth={2} aria-hidden="true" />
-								<span>Take Refresher Again</span>
-							</button>
-						</div>
-					{/if}
-				</aside>
-			{/if}
 		{/if}
 	</div>
 </div>
@@ -1105,18 +1230,72 @@
 
 	.stage-panel-card {
 		opacity: 0;
-		transform: translateY(8px) scale(0.985);
+		transform: translateY(8px) scale(0.96);
+		filter: blur(2px);
 		transition:
 			opacity 160ms var(--ease-out),
-			transform 160ms var(--ease-out);
+			transform 160ms var(--ease-out),
+			filter 160ms var(--ease-out),
+			border-color 150ms var(--ease-out);
 	}
 
 	.stage-panel[data-open="true"] .stage-panel-card {
 		opacity: 1;
 		transform: translateY(0) scale(1);
+		filter: blur(0px);
 		transition:
 			opacity 240ms var(--ease-out) 35ms,
-			transform 240ms var(--ease-out) 35ms;
+			transform 240ms var(--ease-out) 35ms,
+			filter 240ms var(--ease-out) 35ms,
+			border-color 150ms var(--ease-out);
+	}
+
+	.stage-notice {
+		opacity: 0;
+		visibility: hidden;
+		pointer-events: none;
+		transform: translateY(-6px) scale(0.97);
+		transition:
+			opacity 150ms var(--ease-out),
+			transform 150ms var(--ease-out),
+			visibility 0ms linear 150ms;
+	}
+
+	.stage-notice[data-open="true"] {
+		opacity: 1;
+		visibility: visible;
+		pointer-events: auto;
+		transform: translateY(0) scale(1);
+		transition:
+			opacity 200ms var(--ease-out),
+			transform 200ms var(--ease-out),
+			visibility 0ms linear 0ms;
+	}
+
+	@starting-style {
+		.stage-panel[data-open="true"] .stage-panel-card {
+			opacity: 0;
+			transform: translateY(8px) scale(0.96);
+			filter: blur(2px);
+		}
+
+		.stage-notice[data-open="true"] {
+			opacity: 0;
+			transform: translateY(-6px) scale(0.97);
+		}
+	}
+
+	.step-dot {
+		transition:
+			background-color 200ms var(--ease-out),
+			border-color 200ms var(--ease-out),
+			transform 200ms var(--ease-out);
+	}
+
+	.step-dot-core {
+		transition:
+			opacity 200ms var(--ease-out),
+			transform 200ms var(--ease-out);
 	}
 
 	@media (hover: hover) and (pointer: fine) {
@@ -1155,8 +1334,42 @@
 		.stage-panel-card,
 		.stage-panel[data-open="true"] .stage-panel-card {
 			transform: none !important;
+			filter: none !important;
 			transition: opacity 150ms ease !important;
 			transition-delay: 0ms !important;
+		}
+
+		.stage-notice {
+			transform: none !important;
+			transition:
+				opacity 150ms ease,
+				visibility 0ms linear 150ms !important;
+		}
+
+		.stage-notice[data-open="true"] {
+			transform: none !important;
+			transition:
+				opacity 150ms ease,
+				visibility 0ms linear 0ms !important;
+		}
+
+		@starting-style {
+			.stage-panel[data-open="true"] .stage-panel-card,
+			.stage-notice[data-open="true"] {
+				opacity: 0;
+			}
+		}
+
+		.step-dot {
+			transform: none !important;
+			transition:
+				background-color 150ms ease,
+				border-color 150ms ease !important;
+		}
+
+		.step-dot-core {
+			transform: none !important;
+			transition: opacity 150ms ease !important;
 		}
 
 		.quiz-choice:active {
