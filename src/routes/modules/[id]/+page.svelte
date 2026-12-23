@@ -5,7 +5,9 @@
 		ArrowLeft,
 		ArrowRight,
 		Check,
+		CheckCircle2,
 		Info,
+		ListChecks,
 		Loader2,
 		Maximize2,
 		Minimize2,
@@ -13,6 +15,7 @@
 		Play,
 		RotateCcw,
 		RotateCw,
+		X,
 	} from "lucide-svelte";
 	import StatusBadge, { type StatusTone } from "$lib/components/StatusBadge.svelte";
 	import { api } from "$lib/http";
@@ -33,7 +36,11 @@
 	let noticeTone = $state<"info" | "compliant" | "critical">("info");
 	let pending = $state(false);
 	let quizOpen = $state(false);
-	let largePlayer = $state(false);
+	let stageEl = $state<HTMLDivElement | null>(null);
+	let isFullscreen = $state(false);
+	let fullscreenSupported = $state(false);
+	let drawerOpen = $state(false);
+	let videoEnded = $state(false);
 	let returningToVideo = $state(false);
 	let paused = $state(true);
 	let picks = $state<Record<string, number[]>>({});
@@ -82,13 +89,19 @@
 		return Math.min(maxWatched, gateLimit);
 	}
 
-	const PLAYER_SIZE_KEY = "tm-lms-player-large";
-
-	function togglePlayerSize() {
-		largePlayer = !largePlayer;
+	async function toggleFullscreen() {
+		if (!stageEl || typeof document === "undefined") return;
 		try {
-			localStorage.setItem(PLAYER_SIZE_KEY, largePlayer ? "1" : "0");
+			if (document.fullscreenElement === stageEl) {
+				await document.exitFullscreen();
+			} else {
+				await stageEl.requestFullscreen();
+			}
 		} catch {}
+	}
+
+	function dismissCompleteOverlay() {
+		videoEnded = false;
 	}
 
 	function closeQuiz() {
@@ -98,14 +111,12 @@
 
 	function openQuiz() {
 		if (!active || quizOpen) return;
+		drawerOpen = false;
+		videoEnded = false;
 		quizOpen = true;
 		picks = {};
 		questionErrors = {};
 		videoEl?.pause();
-		if (typeof window !== "undefined" && window.scrollY > 80) {
-			const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-			window.scrollTo({ top: 0, behavior: reduced ? "auto" : "smooth" });
-		}
 	}
 
 	function selectSingle(questionId: string, index: number) {
@@ -152,14 +163,28 @@
 	}
 
 	onMount(() => {
-		try {
-			largePlayer = localStorage.getItem(PLAYER_SIZE_KEY) === "1";
-		} catch {}
+		fullscreenSupported =
+			typeof document !== "undefined" && Boolean(document.fullscreenEnabled);
+		const onFullscreenChange = () => {
+			isFullscreen = document.fullscreenElement === stageEl;
+		};
+		const onKeydown = (event: KeyboardEvent) => {
+			if (event.key === "Escape" && drawerOpen) {
+				drawerOpen = false;
+			}
+		};
+		document.addEventListener("fullscreenchange", onFullscreenChange);
+		document.addEventListener("keydown", onKeydown);
 		void boot();
+		return () => {
+			document.removeEventListener("fullscreenchange", onFullscreenChange);
+			document.removeEventListener("keydown", onKeydown);
+		};
 	});
 
 	function onLoaded() {
 		if (!videoEl || !play) return;
+		videoEnded = false;
 		duration = videoEl.duration || 0;
 		const gateLimit = active
 			? active.gate_seconds
@@ -256,6 +281,12 @@
 
 	function togglePlay() {
 		if (!videoEl || quizOpen) return;
+		if (videoEnded) {
+			videoEnded = false;
+			if (duration > 0 && videoEl.currentTime >= duration - 0.25) {
+				videoEl.currentTime = 0;
+			}
+		}
 		if (videoEl.paused) void videoEl.play();
 		else videoEl.pause();
 	}
@@ -372,6 +403,7 @@
 				body: JSON.stringify({ staff_id: staff.staff_id }),
 			});
 			play.unlocked_segment = 1;
+			videoEnded = true;
 			noticeTone = "compliant";
 			notice = "Video complete. Continue below to sign and finish this module.";
 		} catch (err) {
@@ -387,6 +419,7 @@
 		pending = true;
 		error = "";
 		notice = "";
+		videoEnded = false;
 		closeQuiz();
 		try {
 			play = await api<PlayState>(`/api/modules/${moduleId}/start`, {
@@ -416,125 +449,151 @@
 	}
 </script>
 
-<!-- Sticky 56px Minimal Lesson Header -->
-<header class="sticky top-0 z-20 border-b border-border-subtle bg-surface">
-	<div class="mx-auto flex min-h-[56px] max-w-4xl flex-wrap items-center justify-between gap-x-3 gap-y-2 px-4 py-2">
-		<a href="/" class="btn btn-secondary h-[38px] shrink-0 px-3 text-[13px]">
-			<ArrowLeft class="h-4 w-4 shrink-0" strokeWidth={2} aria-hidden="true" />
-			<span>Modules</span>
-		</a>
+<div
+	bind:this={stageEl}
+	class="flex h-dvh flex-col overflow-hidden bg-canvas text-ink"
+>
+	<!-- Slim White Top Bar -->
+	<header class="shrink-0 border-b border-border-subtle bg-surface">
+		<div class="flex min-h-[48px] flex-wrap items-center justify-between gap-x-2.5 gap-y-1.5 px-3 py-1.5 sm:px-4">
+			<a href="/" class="btn btn-secondary h-[38px] shrink-0 px-3 text-[13px]">
+				<ArrowLeft class="h-4 w-4 shrink-0" strokeWidth={2} aria-hidden="true" />
+				<span>Modules</span>
+			</a>
 
-		{#if play}
-			<div class="min-w-0 flex-1 text-center">
-				<p class="font-mono text-[11px] text-ink-muted [overflow-wrap:anywhere]">{play.doc_id}</p>
-				<p
-					dir="auto"
-					class="font-display text-[14px] font-semibold leading-[1.3] text-ink [overflow-wrap:anywhere]"
-				>
-					{learnerModuleTitle(play.title)}
-				</p>
-			</div>
-
-			<span class="shrink-0 rounded-full border border-navy-tint-border bg-navy-tint px-3 py-1 font-mono text-[12px] font-semibold text-navy tabular-nums">
-				{#if totalCheckpoints === 0}
-					{gatesDone ? "Video Watched" : "Watch to End"}
-				{:else if gatesDone}
-					All {totalCheckpoints} Done
-				{:else}
-					Checkpoint {Math.min(completedCheckpoints + 1, totalCheckpoints)} of {totalCheckpoints}
-				{/if}
-			</span>
-		{/if}
-	</div>
-	<div class="h-1 w-full bg-border-subtle">
-		<div
-			class={`h-full transition-[width] duration-200 ${gatesDone ? "bg-compliant" : "bg-navy"}`}
-			style={`width: ${progressPct}%`}
-		></div>
-	</div>
-</header>
-
-<main class="mx-auto max-w-6xl px-4 py-6">
-	{#if error}
-		<div
-			role="alert"
-			class="card-surface mx-auto flex w-full max-w-3xl flex-wrap items-center justify-between gap-4 border-critical-border bg-critical-bg p-5"
-		>
-			<div>
-				<p class="text-[15px] font-semibold text-critical">Unable to open training module</p>
-				<p class="mt-0.5 text-[13px] text-ink-secondary">{error}</p>
-			</div>
-			<a href="/" class="btn btn-secondary h-[44px] px-4 text-[14px]">Back to Modules</a>
-		</div>
-	{:else if !play}
-		<div class="mx-auto w-full max-w-3xl space-y-4">
-			<div class="card-surface p-4">
-				<div class="skeleton aspect-video w-full rounded-lg"></div>
-				<div class="mt-4 flex gap-2">
-					<div class="skeleton h-[44px] w-32"></div>
-					<div class="skeleton h-[44px] w-24"></div>
+			{#if play}
+				<div class="min-w-0 flex-1 text-center">
+					<p
+						dir="auto"
+						class="font-display text-[14px] font-semibold leading-[1.25] text-ink [overflow-wrap:anywhere]"
+					>
+						{learnerModuleTitle(play.title)}
+					</p>
+					<p class="font-mono text-[11px] leading-[1.2] text-ink-muted [overflow-wrap:anywhere]">
+						{play.doc_id}
+					</p>
 				</div>
-			</div>
-		</div>
-	{:else}
-		<div class="space-y-5">
-			{#if play.can_seek}
-				<div class="mx-auto flex w-full max-w-3xl flex-wrap items-center justify-between gap-3 rounded-lg border border-info-border border-l-[3px] border-l-navy bg-info-bg px-4 py-3 text-[14px] text-info">
-					<span class="inline-flex items-center gap-2">
-						<Info class="h-4 w-4 shrink-0" strokeWidth={2} aria-hidden="true" />
-						<span>Admin seek is active. Checkpoint blocking is disabled for this session.</span>
+
+				<div class="flex shrink-0 items-center gap-1.5">
+					<span class="rounded-full border border-navy-tint-border bg-navy-tint px-2.5 py-1 font-mono text-[11px] font-semibold text-navy tabular-nums">
+						{#if totalCheckpoints === 0}
+							{gatesDone ? "Video Watched" : "Watch to End"}
+						{:else if gatesDone}
+							All {totalCheckpoints} Done
+						{:else}
+							<span class="sm:hidden">CP {Math.min(completedCheckpoints + 1, totalCheckpoints)}/{totalCheckpoints}</span>
+							<span class="hidden sm:inline">Checkpoint {Math.min(completedCheckpoints + 1, totalCheckpoints)} of {totalCheckpoints}</span>
+						{/if}
 					</span>
-					{#if active}
+					{#if totalCheckpoints > 0 || play.has_completion || gatesDone}
 						<button
 							type="button"
-							onclick={openQuiz}
-							class="btn btn-secondary h-[36px] border-info-border px-3 text-[12px] text-navy"
+							onclick={() => (drawerOpen = !drawerOpen)}
+							aria-expanded={drawerOpen}
+							class={`btn btn-secondary h-[38px] shrink-0 px-2.5 text-[12px] ${
+								drawerOpen ? "border-navy-tint-border bg-navy-tint text-navy" : ""
+							}`}
 						>
-							Show Checkpoint Quiz
-						</button>
-					{:else if totalCheckpoints === 0 && !gatesDone}
-						<button
-							type="button"
-							onclick={() => void markVideoWatched(true)}
-							disabled={pending}
-							class="btn btn-secondary h-[36px] border-info-border px-3 text-[12px] text-navy"
-						>
-							Mark Watched
+							<ListChecks class="h-4 w-4 shrink-0" strokeWidth={2} aria-hidden="true" />
+							<span class="hidden sm:inline">{totalCheckpoints > 0 ? "Checkpoints" : "Status"}</span>
 						</button>
 					{/if}
 				</div>
 			{/if}
+		</div>
+		<div class="h-[3px] w-full bg-border-subtle">
+			<div
+				class={`h-full transition-[width] duration-200 ${gatesDone ? "bg-compliant" : "bg-navy"}`}
+				style={`width: ${progressPct}%`}
+			></div>
+		</div>
+	</header>
 
-			{#if notice}
+	{#if play?.can_seek}
+		<div class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-info-border bg-info-bg px-3 py-1.5 text-[12px] text-info sm:px-4">
+			<span class="inline-flex items-center gap-2">
+				<Info class="h-3.5 w-3.5 shrink-0" strokeWidth={2} aria-hidden="true" />
+				<span>Admin seek active. Checkpoint blocking disabled for this session.</span>
+			</span>
+			{#if active}
+				<button
+					type="button"
+					onclick={openQuiz}
+					class="btn btn-secondary h-[30px] border-info-border px-2.5 text-[12px] text-navy"
+				>
+					Show Checkpoint Quiz
+				</button>
+			{:else if totalCheckpoints === 0 && !gatesDone}
+				<button
+					type="button"
+					onclick={() => void markVideoWatched(true)}
+					disabled={pending}
+					class="btn btn-secondary h-[30px] border-info-border px-2.5 text-[12px] text-navy"
+				>
+					Mark Watched
+				</button>
+			{/if}
+		</div>
+	{/if}
+
+	{#if notice}
+		<div
+			role="alert"
+			class={`flex shrink-0 items-center justify-between gap-2 border-b px-3 py-1.5 text-[13px] font-medium sm:px-4 ${
+				noticeTone === "compliant"
+					? "border-compliant-border bg-compliant-bg text-compliant"
+					: noticeTone === "critical"
+						? "border-critical-border bg-critical-bg text-critical"
+						: "border-info-border bg-info-bg text-info"
+			}`}
+		>
+			<span class="min-w-0 flex-1">{notice}</span>
+			<button
+				type="button"
+				onclick={() => (notice = "")}
+				aria-label="Dismiss message"
+				class="btn h-7 w-7 shrink-0 p-0 hover:bg-black/5"
+			>
+				<X class="h-4 w-4" strokeWidth={2} aria-hidden="true" />
+			</button>
+		</div>
+	{/if}
+
+	<!-- Middle Stage -->
+	<main class="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+		{#if error}
+			<div class="flex min-h-0 flex-1 items-center justify-center p-4">
 				<div
 					role="alert"
-					class={`mx-auto w-full max-w-3xl rounded-lg border px-4 py-3 text-[14px] font-medium ${
-						noticeTone === "compliant"
-							? "border-compliant-border bg-compliant-bg text-compliant"
-							: noticeTone === "critical"
-								? "border-critical-border bg-critical-bg text-critical"
-								: "border-info-border bg-info-bg text-info"
-					}`}
+					class="card-surface flex w-full max-w-2xl flex-wrap items-center justify-between gap-4 border-critical-border bg-critical-bg p-5"
 				>
-					{notice}
+					<div>
+						<p class="text-[15px] font-semibold text-critical">Unable to open training module</p>
+						<p class="mt-0.5 text-[13px] text-ink-secondary">{error}</p>
+					</div>
+					<a href="/" class="btn btn-secondary h-[44px] px-4 text-[14px]">Back to Modules</a>
 				</div>
-			{/if}
-
-			<!-- Video Stage -->
+			</div>
+		{:else if !play}
+			<div class="flex min-h-0 flex-1 items-center justify-center p-3 sm:p-5">
+				<div class="skeleton h-full w-full rounded-lg"></div>
+			</div>
+		{:else}
+			<!-- Video Container (always mounted so playback state persists across quiz swap) -->
 			<section
-				class={`card-surface mx-auto w-full border-border p-4 space-y-4 ${largePlayer ? "max-w-6xl" : "max-w-3xl"} ${returningToVideo ? "video-return" : ""}`}
+				class={`relative flex min-h-0 flex-1 items-center justify-center p-1.5 sm:p-2.5 ${returningToVideo ? "video-return" : ""}`}
 				class:hidden={quizOpen && !!active}
 				onanimationend={() => {
 					returningToVideo = false;
 				}}
 			>
-				<div class="overflow-hidden rounded-lg bg-black">
+				<div class="relative flex h-full w-full items-center justify-center overflow-hidden rounded-lg border border-border bg-black">
 					<video
 						bind:this={videoEl}
 						src={play.video_url}
 						playsinline
 						preload="metadata"
-						class="aspect-video max-h-[calc(100dvh-230px)] min-h-[180px] w-full bg-black object-contain"
+						class="h-full w-full bg-black object-contain"
 						onloadedmetadata={onLoaded}
 						ontimeupdate={onTime}
 						onseeking={clampPlayback}
@@ -544,304 +603,420 @@
 						}}
 						onplay={() => {
 							paused = false;
+							videoEnded = false;
 							if (quizOpen) videoEl?.pause();
 						}}
 						onended={() => {
+							videoEnded = true;
 							void markVideoWatched(false);
 						}}
 					></video>
 				</div>
 
-				<!-- Scrubber with visual checkpoint markers -->
-				<div class="space-y-1.5">
-					<div class="relative flex items-center">
-						<input
-							aria-label="Video playback position"
-							class="h-8 w-full cursor-pointer accent-navy"
-							type="range"
-							min="0"
-							max={duration || 0}
-							step="0.1"
-							value={current}
-							oninput={onScrub}
-						/>
+				{#if gatesDone && videoEnded && !quizOpen}
+					<div class="absolute inset-0 z-10 flex items-center justify-center overflow-y-auto bg-canvas/95 p-4">
+						<div class="card-surface w-full max-w-md space-y-4 border-compliant-border p-5 text-center shadow-sm sm:p-6">
+							<div class="mx-auto flex h-12 w-12 items-center justify-center rounded-full border border-compliant-border bg-compliant-bg text-compliant">
+								<CheckCircle2 class="h-6 w-6" strokeWidth={2} aria-hidden="true" />
+							</div>
+							<div class="space-y-1.5">
+								<h2 class="font-display text-[20px] font-bold text-ink">
+									Training Video Complete
+								</h2>
+								<p class="text-[14px] leading-[1.5] text-ink-secondary">
+									{totalCheckpoints === 0
+										? "Video watched in full. Continue below to sign and complete this module."
+										: "All checkpoints complete. Continue below to sign and finish this module."}
+								</p>
+							</div>
+							<div class="flex flex-col items-stretch justify-center gap-2 sm:flex-row sm:flex-wrap sm:items-center">
+								<a
+									href={`/modules/${play.module_id}/sign`}
+									class="btn btn-success h-[44px] px-5 text-[14px]"
+								>
+									<span>Sign and Finish</span>
+									<ArrowRight class="h-4 w-4" strokeWidth={2} aria-hidden="true" />
+								</a>
+								<button
+									type="button"
+									onclick={() => void refresher()}
+									disabled={pending}
+									class="btn btn-secondary h-[44px] px-4 text-[14px]"
+								>
+									<RotateCcw class="h-4 w-4" strokeWidth={2} aria-hidden="true" />
+									<span>Take Refresher Again</span>
+								</button>
+								<button
+									type="button"
+									onclick={dismissCompleteOverlay}
+									class="btn btn-ghost h-[40px] px-3 text-[13px]"
+								>
+									Back to Video
+								</button>
+							</div>
+						</div>
 					</div>
-					<div class="flex items-center justify-between font-mono text-[12px] text-ink-muted tabular-nums">
-						<span>{formatTime(current)}</span>
-						<span>{formatTime(duration)}</span>
-					</div>
-				</div>
-
-				<!-- 44px Touch Playback Controls -->
-				<div class="flex flex-wrap items-center justify-between gap-2">
-					<div class="flex flex-wrap items-center gap-2">
-						<button
-							type="button"
-							onclick={togglePlay}
-							disabled={quizOpen}
-							class="btn btn-primary h-[44px] px-4 text-[14px]"
-						>
-							{#if paused}
-								<Play class="h-4 w-4" strokeWidth={2} aria-hidden="true" />
-								<span>Play</span>
-							{:else}
-								<Pause class="h-4 w-4" strokeWidth={2} aria-hidden="true" />
-								<span>Pause</span>
-							{/if}
-						</button>
-						<button
-							type="button"
-							onclick={() => skip(-5)}
-							disabled={quizOpen}
-							class="btn btn-secondary h-[44px] px-3.5 text-[14px]"
-						>
-							<RotateCcw class="h-4 w-4" strokeWidth={2} aria-hidden="true" />
-							<span>Back 5s</span>
-						</button>
-						<button
-							type="button"
-							onclick={() => skip(5)}
-							disabled={quizOpen || (!play.can_seek && current >= allowedTime() - 0.1)}
-							class="btn btn-secondary h-[44px] px-3.5 text-[14px]"
-						>
-							<RotateCw class="h-4 w-4" strokeWidth={2} aria-hidden="true" />
-							<span>Forward 5s</span>
-						</button>
-					</div>
-
-					<div class="flex flex-wrap items-center gap-2.5">
-						<span class="font-mono text-[13px] text-ink-secondary tabular-nums">
-							{formatTime(current)} / {formatTime(duration)}
-						</span>
-						<button
-							type="button"
-							onclick={togglePlayerSize}
-							aria-pressed={largePlayer}
-							class={`btn btn-secondary hidden h-[44px] px-3.5 text-[14px] md:inline-flex ${
-								largePlayer ? "border-navy-tint-border bg-navy-tint text-navy" : ""
-							}`}
-						>
-							{#if largePlayer}
-								<Minimize2 class="h-4 w-4" strokeWidth={2} aria-hidden="true" />
-								<span>Standard Size</span>
-							{:else}
-								<Maximize2 class="h-4 w-4" strokeWidth={2} aria-hidden="true" />
-								<span>Increase Player Size</span>
-							{/if}
-						</button>
-					</div>
-				</div>
+				{/if}
 			</section>
 
 			<!-- Quiz Checkpoint Card -->
 			{#if quizOpen && active}
-				<form
-					style="overscroll-behavior: contain;"
-					class="card-surface quiz-enter mx-auto w-full max-w-3xl space-y-5 border-2 border-navy p-5 sm:p-6 shadow-[0_2px_6px_rgba(4,36,100,0.12)]"
-					onsubmit={(event) => {
-						event.preventDefault();
-						void submitQuiz();
-					}}
-				>
-					<div class="flex flex-wrap items-start justify-between gap-2 border-b border-border-subtle pb-3">
-						<div class="min-w-0 flex-1">
-							<p class="text-[11px] font-semibold uppercase tracking-[0.06em] text-navy-light">
-								Checkpoint {active.position + 1} of {totalCheckpoints}
-							</p>
-							<h2
-								dir="auto"
-								class="mt-0.5 font-display text-[18px] font-bold leading-[1.3] text-ink [overflow-wrap:anywhere]"
-							>
-								{active.title}
-							</h2>
-						</div>
-						<StatusBadge tone="info" label="Quiz Required" />
-					</div>
-
-					{#each active.questions as question, qIndex}
-						{@const expected = Math.max(1, question.select_count ?? 1)}
-						{@const isMulti = expected > 1}
-						{@const chosen = picks[question.id] ?? []}
-						{@const qError = questionErrors[question.id]}
-						<fieldset class="min-w-0 space-y-3">
-							<div class="flex flex-wrap items-baseline justify-between gap-2">
-								<legend
-									dir="auto"
-									class="min-w-0 font-display text-[16px] font-semibold leading-[1.45] text-ink [overflow-wrap:anywhere]"
-								>
-									{qIndex + 1}. {question.prompt}
-								</legend>
-								{#if isMulti}
-									<span
-										class={`inline-flex shrink-0 items-center rounded-full border px-2.5 py-0.5 text-[12px] font-semibold tabular-nums transition-colors duration-150 ease-[var(--ease-out)] ${
-											chosen.length === expected
-												? "border-navy-tint-border bg-navy-tint text-navy"
-												: chosen.length > expected
-													? "border-warning-border bg-warning-bg text-warning"
-													: "border-border-subtle bg-surface-alt text-ink-secondary"
-										}`}
-									>
-										Select {expected} · {chosen.length}/{expected} selected
-									</span>
-								{/if}
-							</div>
-							<div class="grid gap-2.5 pt-1">
-								{#each question.choices as choice, index}
-									{@const selected = chosen.includes(index)}
-									<label
-										class={`quiz-choice flex min-h-[52px] min-w-0 cursor-pointer items-start gap-3.5 rounded-lg border-2 px-4 py-3 transition-[background-color,border-color,transform] duration-150 ease-[var(--ease-out)] active:scale-[0.99] focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-navy ${
-											selected
-												? "quiz-choice-selected border-navy bg-navy-tint text-navy"
-												: "border-border bg-surface text-ink"
-										}`}
-									>
-										<input
-											type={isMulti ? "checkbox" : "radio"}
-											name={isMulti ? `${question.id}-${index}` : question.id}
-											checked={selected}
-											onchange={() => {
-												if (isMulti) toggleMulti(question.id, index);
-												else selectSingle(question.id, index);
-											}}
-											class="sr-only"
-										/>
-										{#if isMulti}
-											<span
-												aria-hidden="true"
-												class={`mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-[5px] border-2 transition-[background-color,border-color] duration-150 ease-[var(--ease-out)] ${
-													selected
-														? "border-navy bg-navy"
-														: "border-border bg-surface"
-												}`}
-											>
-												<Check
-													class={`h-3.5 w-3.5 text-white transition-[opacity,transform] duration-150 ease-[var(--ease-out)] ${
-														selected ? "scale-100 opacity-100" : "scale-90 opacity-0"
-													}`}
-													strokeWidth={2.5}
-												/>
-											</span>
-										{:else}
-											<span
-												aria-hidden="true"
-												class={`mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full border-2 transition-colors duration-150 ease-[var(--ease-out)] ${
-													selected ? "border-navy bg-white" : "border-border bg-surface"
-												}`}
-											>
-												<span
-													class={`h-2.5 w-2.5 rounded-full bg-navy transition-[opacity,transform] duration-150 ease-[var(--ease-out)] ${
-														selected ? "scale-100 opacity-100" : "scale-95 opacity-0"
-													}`}
-												></span>
-											</span>
-										{/if}
-										<span
-											dir="auto"
-											class={`min-w-0 flex-1 text-[16px] leading-[1.45] [overflow-wrap:anywhere] ${selected ? "font-medium" : ""}`}
-										>
-											{choice}
-										</span>
-									</label>
-								{/each}
-							</div>
-							{#if qError}
-								<p role="alert" class="text-[13px] font-medium text-critical">
-									{qError}
+				<div class="flex min-h-0 flex-1 items-start justify-center overflow-y-auto p-3 sm:p-5">
+					<form
+						style="overscroll-behavior: contain;"
+						class="card-surface quiz-enter my-auto w-full max-w-3xl space-y-5 border-2 border-navy p-5 shadow-[0_2px_6px_rgba(4,36,100,0.12)] sm:p-6"
+						onsubmit={(event) => {
+							event.preventDefault();
+							void submitQuiz();
+						}}
+					>
+						<div class="flex flex-wrap items-start justify-between gap-2 border-b border-border-subtle pb-3">
+							<div class="min-w-0 flex-1">
+								<p class="text-[11px] font-semibold uppercase tracking-[0.06em] text-navy-light">
+									Checkpoint {active.position + 1} of {totalCheckpoints}
 								</p>
-							{/if}
-						</fieldset>
-					{/each}
-
-					<div class="flex flex-wrap items-center justify-between gap-3 border-t border-border-subtle pt-4">
-						<p class="text-[12px] text-ink-muted">
-							Failing a checkpoint restarts this segment with one retry.
-						</p>
-						<div class="flex items-center gap-2">
-							{#if play.can_seek}
-								<button
-									type="button"
-									onclick={closeQuiz}
-									class="btn btn-secondary h-[44px] px-4 text-[14px]"
+								<h2
+									dir="auto"
+									class="mt-0.5 font-display text-[18px] font-bold leading-[1.3] text-ink [overflow-wrap:anywhere]"
 								>
-									Close
-								</button>
-							{/if}
-							<button
-								type="submit"
-								disabled={pending}
-								class="btn btn-primary h-[44px] px-5 text-[14px]"
-							>
-								{#if pending}
-									<Loader2 class="h-4 w-4 animate-spin" strokeWidth={2} aria-hidden="true" />
-									<span>Checking…</span>
-								{:else}
-									<span>Submit Checkpoint</span>
-								{/if}
-							</button>
+									{active.title}
+								</h2>
+							</div>
+							<StatusBadge tone="info" label="Quiz Required" />
 						</div>
-					</div>
-				</form>
+
+						{#each active.questions as question, qIndex}
+							{@const expected = Math.max(1, question.select_count ?? 1)}
+							{@const isMulti = expected > 1}
+							{@const chosen = picks[question.id] ?? []}
+							{@const qError = questionErrors[question.id]}
+							<fieldset class="min-w-0 space-y-3">
+								<div class="flex flex-wrap items-baseline justify-between gap-2">
+									<legend
+										dir="auto"
+										class="min-w-0 font-display text-[16px] font-semibold leading-[1.45] text-ink [overflow-wrap:anywhere]"
+									>
+										{qIndex + 1}. {question.prompt}
+									</legend>
+									{#if isMulti}
+										<span
+											class={`inline-flex shrink-0 items-center rounded-full border px-2.5 py-0.5 text-[12px] font-semibold tabular-nums transition-colors duration-150 ease-[var(--ease-out)] ${
+												chosen.length === expected
+													? "border-navy-tint-border bg-navy-tint text-navy"
+													: chosen.length > expected
+														? "border-warning-border bg-warning-bg text-warning"
+														: "border-border-subtle bg-surface-alt text-ink-secondary"
+											}`}
+										>
+											Select {expected} · {chosen.length}/{expected} selected
+										</span>
+									{/if}
+								</div>
+								<div class="grid gap-2.5 pt-1">
+									{#each question.choices as choice, index}
+										{@const selected = chosen.includes(index)}
+										<label
+											class={`quiz-choice flex min-h-[52px] min-w-0 cursor-pointer items-start gap-3.5 rounded-lg border-2 px-4 py-3 transition-[background-color,border-color,transform] duration-150 ease-[var(--ease-out)] active:scale-[0.99] focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-navy ${
+												selected
+													? "quiz-choice-selected border-navy bg-navy-tint text-navy"
+													: "border-border bg-surface text-ink"
+											}`}
+										>
+											<input
+												type={isMulti ? "checkbox" : "radio"}
+												name={isMulti ? `${question.id}-${index}` : question.id}
+												checked={selected}
+												onchange={() => {
+													if (isMulti) toggleMulti(question.id, index);
+													else selectSingle(question.id, index);
+												}}
+												class="sr-only"
+											/>
+											{#if isMulti}
+												<span
+													aria-hidden="true"
+													class={`mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-[5px] border-2 transition-[background-color,border-color] duration-150 ease-[var(--ease-out)] ${
+														selected
+															? "border-navy bg-navy"
+															: "border-border bg-surface"
+													}`}
+												>
+													<Check
+														class={`h-3.5 w-3.5 text-white transition-[opacity,transform] duration-150 ease-[var(--ease-out)] ${
+															selected ? "scale-100 opacity-100" : "scale-90 opacity-0"
+														}`}
+														strokeWidth={2.5}
+													/>
+												</span>
+											{:else}
+												<span
+													aria-hidden="true"
+													class={`mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full border-2 transition-colors duration-150 ease-[var(--ease-out)] ${
+														selected ? "border-navy bg-white" : "border-border bg-surface"
+													}`}
+												>
+													<span
+														class={`h-2.5 w-2.5 rounded-full bg-navy transition-[opacity,transform] duration-150 ease-[var(--ease-out)] ${
+															selected ? "scale-100 opacity-100" : "scale-95 opacity-0"
+														}`}
+													></span>
+												</span>
+											{/if}
+											<span
+												dir="auto"
+												class={`min-w-0 flex-1 text-[16px] leading-[1.45] [overflow-wrap:anywhere] ${selected ? "font-medium" : ""}`}
+											>
+												{choice}
+											</span>
+										</label>
+									{/each}
+								</div>
+								{#if qError}
+									<p role="alert" class="text-[13px] font-medium text-critical">
+										{qError}
+									</p>
+								{/if}
+							</fieldset>
+						{/each}
+
+						<div class="flex flex-wrap items-center justify-between gap-3 border-t border-border-subtle pt-4">
+							<p class="text-[12px] text-ink-muted">
+								Failing a checkpoint restarts this segment with one retry.
+							</p>
+							<div class="flex items-center gap-2">
+								{#if play.can_seek}
+									<button
+										type="button"
+										onclick={closeQuiz}
+										class="btn btn-secondary h-[44px] px-4 text-[14px]"
+									>
+										Close
+									</button>
+								{/if}
+								<button
+									type="submit"
+									disabled={pending}
+									class="btn btn-primary h-[44px] px-5 text-[14px]"
+								>
+									{#if pending}
+										<Loader2 class="h-4 w-4 animate-spin" strokeWidth={2} aria-hidden="true" />
+										<span>Checking…</span>
+									{:else}
+										<span>Submit Checkpoint</span>
+									{/if}
+								</button>
+							</div>
+						</div>
+					</form>
+				</div>
 			{/if}
 
-			<!-- Segment Progress List -->
-			<section class="card-surface mx-auto w-full max-w-3xl p-5 space-y-3">
-				<h2 class="font-display text-[16px] font-semibold text-ink">
-					{play.segments.length === 0 ? "Module Completion" : "Module Checkpoints"}
-				</h2>
-				{#if play.segments.length === 0}
-					<p class="text-[14px] text-ink-secondary">
-						{gatesDone
-							? "Video watched in full. Continue below to sign and complete this module."
-							: "Watch this training video to the end to unlock sign-off."}
-					</p>
-				{:else}
-					<ol class="divide-y divide-border-subtle">
-						{#each play.segments as segment}
-							{@const status = segmentStatus(segment.position)}
-							<li class="flex flex-wrap items-start justify-between gap-3 py-3">
-								<div class="min-w-0 flex-1">
-									<p
-										dir="auto"
-										class="text-[15px] font-medium leading-[1.35] text-ink [overflow-wrap:anywhere]"
-									>
-										{segment.title}
-									</p>
-									<p class="mt-0.5 font-mono text-[12px] text-ink-muted tabular-nums">
-										{formatTime(segment.start_seconds)} – {formatTime(segment.gate_seconds)}
-									</p>
-								</div>
-								<StatusBadge tone={status.tone} label={status.label} />
-							</li>
-						{/each}
-					</ol>
-				{/if}
+			<!-- Checkpoints Slide-Over Drawer -->
+			{#if drawerOpen}
+				<button
+					type="button"
+					class="absolute inset-0 z-20 cursor-default bg-ink/25"
+					aria-label="Close checkpoints"
+					onclick={() => (drawerOpen = false)}
+				></button>
+				<aside
+					aria-label={totalCheckpoints === 0 ? "Module Status" : "Module Checkpoints"}
+					class="absolute top-0 right-0 bottom-0 z-30 flex w-full max-w-sm flex-col border-l border-border bg-surface shadow-xl"
+				>
+					<div class="flex items-center justify-between gap-2 border-b border-border-subtle px-4 py-3">
+						<h2 class="font-display text-[15px] font-semibold text-ink">
+							{totalCheckpoints === 0 ? "Module Status" : "Module Checkpoints"}
+						</h2>
+						<button
+							type="button"
+							onclick={() => (drawerOpen = false)}
+							class="btn btn-secondary h-[36px] px-3 text-[12px]"
+						>
+							<X class="h-3.5 w-3.5" strokeWidth={2} aria-hidden="true" />
+							<span>Close</span>
+						</button>
+					</div>
 
-				<div class="flex flex-wrap items-center gap-3 border-t border-border-subtle pt-4">
+					<div class="flex-1 overflow-y-auto p-4">
+						{#if play.segments.length === 0}
+							<p class="text-[14px] leading-[1.55] text-ink-secondary">
+								{gatesDone
+									? "Video watched in full. Continue below to sign and complete this module."
+									: "Watch this training video to the end to unlock sign-off."}
+							</p>
+						{:else}
+							<ol class="divide-y divide-border-subtle">
+								{#each play.segments as segment}
+									{@const status = segmentStatus(segment.position)}
+									<li class="flex flex-wrap items-start justify-between gap-3 py-3">
+										<div class="min-w-0 flex-1">
+											<p
+												dir="auto"
+												class="text-[14px] font-medium leading-[1.35] text-ink [overflow-wrap:anywhere]"
+											>
+												{segment.title}
+											</p>
+											<p class="mt-0.5 font-mono text-[12px] text-ink-muted tabular-nums">
+												{formatTime(segment.start_seconds)} – {formatTime(segment.gate_seconds)}
+											</p>
+										</div>
+										<StatusBadge tone={status.tone} label={status.label} />
+									</li>
+								{/each}
+							</ol>
+						{/if}
+					</div>
+
+					{#if gatesDone || play.has_completion}
+						<div class="flex flex-wrap items-center gap-2 border-t border-border-subtle bg-canvas p-4">
+							{#if gatesDone}
+								<a
+									href={`/modules/${play.module_id}/sign`}
+									class="btn btn-success h-[44px] flex-1 px-4 text-[14px]"
+								>
+									<span>Sign and Finish</span>
+									<ArrowRight class="h-4 w-4" strokeWidth={2} aria-hidden="true" />
+								</a>
+							{/if}
+							<button
+								type="button"
+								onclick={() => void refresher()}
+								disabled={pending}
+								class="btn btn-secondary h-[44px] px-4 text-[14px]"
+							>
+								<RotateCcw class="h-4 w-4" strokeWidth={2} aria-hidden="true" />
+								<span>Take Refresher Again</span>
+							</button>
+						</div>
+					{/if}
+				</aside>
+			{/if}
+		{/if}
+	</main>
+
+	<!-- Slim White Bottom Control Bar -->
+	{#if play && !(quizOpen && active) && !(gatesDone && videoEnded)}
+		<footer class="shrink-0 space-y-1.5 border-t border-border-subtle bg-surface px-3 py-2 sm:px-4">
+			<!-- Integrated Scrubber with Checkpoint Dots -->
+			<div class="flex items-center gap-2.5">
+				<span class="shrink-0 font-mono text-[12px] text-ink-secondary tabular-nums">
+					{formatTime(current)}
+				</span>
+				<div class="relative flex h-7 flex-1 items-center">
+					<div class="pointer-events-none absolute inset-x-0 h-1.5 overflow-visible rounded-full bg-border-subtle">
+						{#if !play.can_seek && duration > 0}
+							<div
+								class="absolute inset-y-0 left-0 rounded-full bg-navy/20"
+								style={`width: ${Math.min(100, (maxWatched / duration) * 100)}%`}
+							></div>
+						{/if}
+						<div
+							class="absolute inset-y-0 left-0 rounded-full bg-navy"
+							style={`width: ${duration > 0 ? Math.min(100, (current / duration) * 100) : 0}%`}
+						></div>
+						{#if duration > 0}
+							{#each play.segments as segment (segment.id)}
+								{@const segResult = play.segment_results[String(segment.position)]}
+								<span
+									title={segment.title}
+									style={`left: ${Math.min(100, Math.max(0, (segment.gate_seconds / duration) * 100))}%`}
+									class={`absolute top-1/2 h-2.5 w-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white shadow-sm ${
+										segResult === "tick"
+											? "bg-compliant"
+											: segResult === "cross"
+												? "bg-critical"
+												: "bg-warning-accent"
+									}`}
+								></span>
+							{/each}
+						{/if}
+					</div>
+					<input
+						aria-label="Video playback position"
+						class="relative z-10 h-7 w-full cursor-pointer accent-navy"
+						type="range"
+						min="0"
+						max={duration || 0}
+						step="0.1"
+						value={current}
+						oninput={onScrub}
+					/>
+				</div>
+				<span class="shrink-0 font-mono text-[12px] text-ink-muted tabular-nums">
+					{formatTime(duration)}
+				</span>
+			</div>
+
+			<!-- 44px Touch Playback Controls -->
+			<div class="flex flex-wrap items-center justify-between gap-2">
+				<div class="flex flex-wrap items-center gap-2">
+					<button
+						type="button"
+						onclick={togglePlay}
+						disabled={quizOpen}
+						class="btn btn-primary h-[44px] px-4 text-[14px]"
+					>
+						{#if paused}
+							<Play class="h-4 w-4" strokeWidth={2} aria-hidden="true" />
+							<span>Play</span>
+						{:else}
+							<Pause class="h-4 w-4" strokeWidth={2} aria-hidden="true" />
+							<span>Pause</span>
+						{/if}
+					</button>
+					<button
+						type="button"
+						onclick={() => skip(-5)}
+						disabled={quizOpen}
+						class="btn btn-secondary h-[44px] px-3 text-[14px]"
+					>
+						<RotateCcw class="h-4 w-4" strokeWidth={2} aria-hidden="true" />
+						<span>Back 5s</span>
+					</button>
+					<button
+						type="button"
+						onclick={() => skip(5)}
+						disabled={quizOpen || (!play.can_seek && current >= allowedTime() - 0.1)}
+						class="btn btn-secondary h-[44px] px-3 text-[14px]"
+					>
+						<RotateCw class="h-4 w-4" strokeWidth={2} aria-hidden="true" />
+						<span>Forward 5s</span>
+					</button>
+				</div>
+
+				<div class="flex flex-wrap items-center gap-2">
 					{#if gatesDone}
 						<a
 							href={`/modules/${play.module_id}/sign`}
-							class="btn btn-success h-[44px] px-5 text-[14px]"
+							class="btn btn-success h-[44px] px-4 text-[14px]"
 						>
 							<span>Sign and Finish</span>
 							<ArrowRight class="h-4 w-4" strokeWidth={2} aria-hidden="true" />
 						</a>
 					{/if}
-					{#if play.has_completion || gatesDone}
+					{#if fullscreenSupported}
 						<button
 							type="button"
-							onclick={() => void refresher()}
-							disabled={pending}
-							class="btn btn-secondary h-[44px] px-4 text-[14px]"
+							onclick={() => void toggleFullscreen()}
+							aria-pressed={isFullscreen}
+							class={`btn btn-secondary h-[44px] px-3 text-[13px] ${
+								isFullscreen ? "border-navy-tint-border bg-navy-tint text-navy" : ""
+							}`}
 						>
-							<RotateCcw class="h-4 w-4" strokeWidth={2} aria-hidden="true" />
-							<span>Take Refresher Again</span>
+							{#if isFullscreen}
+								<Minimize2 class="h-4 w-4" strokeWidth={2} aria-hidden="true" />
+								<span>Exit</span>
+							{:else}
+								<Maximize2 class="h-4 w-4" strokeWidth={2} aria-hidden="true" />
+								<span>Fullscreen</span>
+							{/if}
 						</button>
 					{/if}
 				</div>
-			</section>
-		</div>
+			</div>
+		</footer>
 	{/if}
-</main>
+</div>
 
 <style>
 	@keyframes quizEnter {
