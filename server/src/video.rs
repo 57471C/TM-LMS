@@ -125,14 +125,21 @@ pub async fn stream_response(
     if !safe_filename(filename) {
         return (StatusCode::BAD_REQUEST, "Invalid video name").into_response();
     }
-    let Ok(base_canon) = base.canonicalize() else {
+    let Ok(base_canon) = tokio::fs::canonicalize(base).await else {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
             "Video folder is not available",
         )
             .into_response();
     };
-    if !base_canon.is_dir() {
+    let Ok(base_meta) = tokio::fs::metadata(&base_canon).await else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Video folder is not available",
+        )
+            .into_response();
+    };
+    if !base_meta.is_dir() {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
             "Video folder is not available",
@@ -140,10 +147,7 @@ pub async fn stream_response(
             .into_response();
     }
     let joined = base_canon.join(filename);
-    if !joined.exists() {
-        return (StatusCode::NOT_FOUND, "Video not found").into_response();
-    }
-    let Ok(file_path) = joined.canonicalize() else {
+    let Ok(file_path) = tokio::fs::canonicalize(&joined).await else {
         return (StatusCode::NOT_FOUND, "Video not found").into_response();
     };
     if !file_path.starts_with(&base_canon) {
@@ -153,6 +157,9 @@ pub async fn stream_response(
     let Ok(meta) = tokio::fs::metadata(&file_path).await else {
         return (StatusCode::NOT_FOUND, "Video not found").into_response();
     };
+    if !meta.is_file() {
+        return (StatusCode::NOT_FOUND, "Video not found").into_response();
+    }
     let total = meta.len();
     let is_head = method == Method::HEAD;
 

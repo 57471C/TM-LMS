@@ -115,41 +115,6 @@ function pdfSafe(text: string): string {
 	return out.replace(/ {2,}/g, " ");
 }
 
-const ILLEGAL_FILENAME = /[\\/:*?"<>|]/g;
-
-/** `{staffId}-{module title}-{YYYYMMDD}.pdf` in local time. */
-export function certificateFilename(
-	staffId: string,
-	moduleTitle: string,
-	completedAt: Date,
-	fallbackDocId?: string,
-): string {
-	const safeTitle = sanitizeModuleTitle(moduleTitle, fallbackDocId);
-	const year = completedAt.getFullYear().toString().padStart(4, "0");
-	const month = (completedAt.getMonth() + 1).toString().padStart(2, "0");
-	const day = completedAt.getDate().toString().padStart(2, "0");
-	return `${staffId}-${safeTitle}-${year}${month}${day}.pdf`;
-}
-
-function sanitizeModuleTitle(
-	moduleTitle: string,
-	fallbackDocId?: string,
-): string {
-	const replaced = moduleTitle
-		.replace(/\p{Cc}/gu, "")
-		.replace(ILLEGAL_FILENAME, "-");
-	const collapsed = replaced.replace(/\s+/gu, " ");
-	let safe = collapsed.trim();
-	let previous = "";
-	while (safe !== previous) {
-		previous = safe;
-		safe = safe.replace(/\.+$/u, "").trim();
-	}
-	if (safe.length > 0) return safe;
-	const fallback = fallbackDocId?.trim() ?? "";
-	return fallback.length > 0 ? fallback : "module";
-}
-
 function wrap(
 	text: string,
 	font: PDFFont,
@@ -1128,6 +1093,7 @@ function measureQuestion(
 
 function formatWhen(date: Date): string {
 	return date.toLocaleString("en-AU", {
+		timeZone: "Australia/Brisbane",
 		dateStyle: "medium",
 		timeStyle: "short",
 	});

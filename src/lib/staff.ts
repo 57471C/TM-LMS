@@ -1,5 +1,3 @@
-import { getDevStaff, markDevSignedOut } from "$lib/dev/breakFixtures";
-
 export type StaffSession = {
 	staff_id: string;
 	name: string;
@@ -9,10 +7,6 @@ export type StaffSession = {
 const KEY = "tm-lms-staff";
 
 export function loadStaff(): StaffSession | null {
-	if (import.meta.env.DEV) {
-		const devStaff = getDevStaff();
-		if (devStaff !== undefined) return devStaff;
-	}
 	const raw = sessionStorage.getItem(KEY);
 	if (!raw) return null;
 	try {
@@ -32,9 +26,6 @@ export function saveStaff(staff: StaffSession) {
 }
 
 export function clearStaff() {
-	if (import.meta.env.DEV) {
-		markDevSignedOut();
-	}
 	sessionStorage.removeItem(KEY);
 	if (typeof window !== "undefined") {
 		window.dispatchEvent(new Event("tm-lms-staff-change"));

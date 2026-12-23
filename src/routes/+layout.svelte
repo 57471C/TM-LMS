@@ -12,8 +12,6 @@
 	import "../app.css";
 	import BrandLockup from "$lib/components/BrandLockup.svelte";
 	import ToastHost from "$lib/components/ToastHost.svelte";
-	import BreakUiToggle from "$lib/dev/BreakUiToggle.svelte";
-	import { getBreakDataset } from "$lib/dev/breakFixtures";
 	import { clearStaff, loadStaff, type StaffSession } from "$lib/staff";
 
 	let { children } = $props();
@@ -21,7 +19,6 @@
 	let maintenance = $state(false);
 	let admin = $state(false);
 	let checking = $state(false);
-	let devKey = $state(0);
 
 	const pathname = $derived(page.url.pathname);
 	const blocked = $derived(
@@ -48,12 +45,6 @@
 	}
 
 	async function checkMaintenance() {
-		if (import.meta.env.DEV && getBreakDataset() !== "live") {
-			maintenance = false;
-			admin = false;
-			checking = false;
-			return;
-		}
 		checking = true;
 		try {
 			const res = await fetch("/api/health");
@@ -84,16 +75,9 @@
 
 	onMount(() => {
 		refresh();
-		const onDevDataChange = () => {
-			if (!import.meta.env.DEV) return;
-			devKey += 1;
-			refresh();
-		};
 		window.addEventListener("tm-lms-staff-change", refreshStaff);
-		window.addEventListener("tm-lms-dev-data-change", onDevDataChange);
 		return () => {
 			window.removeEventListener("tm-lms-staff-change", refreshStaff);
-			window.removeEventListener("tm-lms-dev-data-change", onDevDataChange);
 		};
 	});
 	afterNavigate(refresh);
@@ -147,9 +131,7 @@
 		</div>
 	{/if}
 	<div class="min-h-screen bg-canvas text-ink">
-		{#key devKey}
-			{@render children()}
-		{/key}
+		{@render children()}
 	</div>
 {:else if showLearnerShell && staff}
 	<div class="flex min-h-screen flex-col bg-canvas text-ink">
@@ -194,21 +176,13 @@
 
 		<main class="flex-1">
 			<div class="mx-auto max-w-[1152px] px-4 py-6 sm:px-6">
-				{#key devKey}
-					{@render children()}
-				{/key}
+				{@render children()}
 			</div>
 		</main>
 	</div>
 {:else}
 	<!-- Unauthenticated Entry (/) -->
 	<div class="min-h-screen bg-canvas text-ink">
-		{#key devKey}
-			{@render children()}
-		{/key}
+		{@render children()}
 	</div>
-{/if}
-
-{#if import.meta.env.DEV && !isAdminRoute}
-	<BreakUiToggle />
 {/if}

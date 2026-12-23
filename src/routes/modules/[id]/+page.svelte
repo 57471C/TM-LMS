@@ -358,14 +358,6 @@
 				lastPlaybackTime = result.restart_at_seconds;
 				current = result.restart_at_seconds;
 				closeQuiz();
-				void api("/api/progress", {
-					method: "POST",
-					body: JSON.stringify({
-						staff_id: staff.staff_id,
-						module_id: play.module_id,
-						position_seconds: result.restart_at_seconds,
-					}),
-				}).catch(() => {});
 				if (videoEl) {
 					videoEl.currentTime = result.restart_at_seconds;
 					void videoEl.play();

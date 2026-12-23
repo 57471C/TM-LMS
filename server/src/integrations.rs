@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use chrono::{DateTime, Local, Utc};
+use chrono::{DateTime, FixedOffset, Utc};
 use serde_json::{json, Map, Value};
 
 use crate::models::Employee;
@@ -29,6 +29,11 @@ pub const DEFAULT_SWP_SAVE_ENDPOINT: &str = "SaveSWPCompletion";
 pub const DEFAULT_FILEHOLD_ENDPOINT: &str = "AddFileHoldDocument";
 pub const DEFAULT_FILEHOLD_FOLDER: &str = "Human Resources/Scanned Personnel Records/{StaffID}";
 pub const DEFAULT_FILEHOLD_SCHEMA: &str = "HR-WHS";
+
+/// Queensland AEST (UTC+10, no DST).
+pub fn business_offset() -> FixedOffset {
+    FixedOffset::east_opt(10 * 3600).expect("valid UTC+10 offset")
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SwpDocInfo {
@@ -65,6 +70,7 @@ pub struct FileHoldDocument {
 pub struct Integrations {
     staff_client: reqwest::Client,
     filehold_client: reqwest::Client,
+    disabled: bool,
 }
 
 impl Integrations {
@@ -72,6 +78,7 @@ impl Integrations {
         Self {
             staff_client: http_client(false, 20),
             filehold_client: http_client(false, 60),
+            disabled: false,
         }
     }
 
@@ -79,6 +86,7 @@ impl Integrations {
         Self {
             staff_client: http_client(false, 20),
             filehold_client: http_client(false, 60),
+            disabled: true,
         }
     }
 
@@ -89,6 +97,9 @@ impl Integrations {
         api: &StaffApi,
         staff_id: &str,
     ) -> Result<Option<Employee>, IntegrationError> {
+        if self.disabled {
+            return Err(IntegrationError::NotConfigured);
+        }
         let url = staff_url(&api.base, &api.endpoint)?;
         if url.contains(&api.key) {
             return Err(IntegrationError::Rejected(
@@ -131,6 +142,9 @@ impl Integrations {
         api: &StaffApi,
         doc_id: &str,
     ) -> Result<Option<SwpDocInfo>, IntegrationError> {
+        if self.disabled {
+            return Err(IntegrationError::NotConfigured);
+        }
         let url = staff_url(&api.base, DEFAULT_DOC_ENDPOINT)?;
         if url.contains(&api.key) {
             return Err(IntegrationError::Rejected(
@@ -174,6 +188,9 @@ impl Integrations {
         employee_number: &str,
         doc_ids: &[i64],
     ) -> Result<Vec<SwpModuleStatus>, IntegrationError> {
+        if self.disabled {
+            return Err(IntegrationError::NotConfigured);
+        }
         if doc_ids.is_empty() {
             return Ok(Vec::new());
         }
@@ -222,6 +239,9 @@ impl Integrations {
         completed_date: &str,
         status_code: i32,
     ) -> Result<(), IntegrationError> {
+        if self.disabled {
+            return Err(IntegrationError::NotConfigured);
+        }
         let url = staff_url(&api.base, DEFAULT_SWP_SAVE_ENDPOINT)?;
         if url.contains(&api.key) {
             return Err(IntegrationError::Rejected(
@@ -256,6 +276,9 @@ impl Integrations {
         doc: &FileHoldDocument,
         pdf: &[u8],
     ) -> Result<String, IntegrationError> {
+        if self.disabled {
+            return Err(IntegrationError::NotConfigured);
+        }
         let url = staff_url(&api.base, DEFAULT_FILEHOLD_ENDPOINT)?;
         if url.contains(&api.key) {
             return Err(IntegrationError::Rejected(
@@ -440,7 +463,7 @@ pub fn build_swp_filehold_document(
         }
     };
     let file_date = completed_at
-        .with_timezone(&Local)
+        .with_timezone(&business_offset())
         .format("%Y-%m-%d")
         .to_string();
 
@@ -941,7 +964,7 @@ mod tests {
             name: "Jane Carter".into(),
             work_area: "Alum Processing (ALU)".into(),
         };
-        let completed_at = Local
+        let completed_at = business_offset()
             .with_ymd_and_hms(2026, 12, 21, 14, 0, 0)
             .single()
             .unwrap()
@@ -997,5 +1020,78 @@ mod tests {
             .expect("5xx should fail");
         assert!(matches!(err500, IntegrationError::Unavailable(_)));
         assert!(!err500.to_string().contains("tok"));
+    }
+
+    #[test]
+    fn business_offset_rolls_utc_evening_to_next_aest_day() {
+        let employee = Employee {
+            staff_id: "2662".into(),
+            name: "Jane Carter".into(),
+            work_area: "Alum Processing (ALU)".into(),
+        };
+        let completed_at = Utc
+            .with_ymd_and_hms(2026, 12, 22, 22, 30, 0)
+            .single()
+            .unwrap();
+        let doc = build_swp_filehold_document(
+            DEFAULT_FILEHOLD_FOLDER,
+            DEFAULT_FILEHOLD_SCHEMA,
+            &employee,
+            "VT - LMS Test ID",
+            "565",
+            "2662-VT - LMS Test ID-20261223.pdf",
+            completed_at,
+        )
+        .unwrap();
+        assert_eq!(doc.metadata_value["FileDate"], "2026-12-23");
+    }
+
+    #[tokio::test]
+    async fn disabled_integrations_short_circuit_without_network() {
+        let integrations = Integrations::disabled();
+        let api = StaffApi {
+            base: "http://127.0.0.1:1".into(),
+            endpoint: DEFAULT_STAFF_ENDPOINT.into(),
+            key: "test-key".into(),
+        };
+        let employee = Employee {
+            staff_id: "1001".into(),
+            name: "Test".into(),
+            work_area: "QHS".into(),
+        };
+        let doc = build_swp_filehold_document(
+            DEFAULT_FILEHOLD_FOLDER,
+            DEFAULT_FILEHOLD_SCHEMA,
+            &employee,
+            "Doc",
+            "1",
+            "1001-Doc-20261223.pdf",
+            Utc::now(),
+        )
+        .unwrap();
+        assert!(matches!(
+            integrations.lookup_staff(&api, "1001").await,
+            Err(IntegrationError::NotConfigured)
+        ));
+        assert!(matches!(
+            integrations.lookup_swp_doc(&api, "1").await,
+            Err(IntegrationError::NotConfigured)
+        ));
+        assert!(matches!(
+            integrations
+                .list_employee_swp_status(&api, "1001", &[1])
+                .await,
+            Err(IntegrationError::NotConfigured)
+        ));
+        assert!(matches!(
+            integrations
+                .save_swp_completion(&api, "1001", 1, "2026-12-23", 2)
+                .await,
+            Err(IntegrationError::NotConfigured)
+        ));
+        assert!(matches!(
+            integrations.upload_filehold_document(&api, &doc, b"%PDF").await,
+            Err(IntegrationError::NotConfigured)
+        ));
     }
 }

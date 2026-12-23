@@ -155,3 +155,11 @@ async fn unsatisfiable_missing_and_rejected() {
     assert_eq!(status, StatusCode::PARTIAL_CONTENT);
     assert_eq!(body, CLIP);
 }
+
+#[tokio::test]
+async fn rejects_directory_named_mp4() {
+    let fixture = Fixture::new();
+    std::fs::create_dir_all(fixture.dir.join("folder.mp4")).unwrap();
+    let (status, _, _) = send(&fixture.app, "GET", "/videos/folder.mp4", None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}

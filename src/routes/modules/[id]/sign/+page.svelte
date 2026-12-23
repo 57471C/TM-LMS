@@ -30,6 +30,9 @@
 	let drew = $state(false);
 	let canvas = $state<HTMLCanvasElement | null>(null);
 	let drawing = false;
+	let strokeDistance = 0;
+	let lastPoint: { x: number; y: number } | null = null;
+	const MIN_STROKE_PX = 16;
 	let ctx: CanvasRenderingContext2D | null = null;
 	let canvasCssW = 640;
 	let canvasCssH = 180;
@@ -93,9 +96,9 @@
 	function down(event: PointerEvent) {
 		if (!ctx || !canvas) return;
 		drawing = true;
-		drew = true;
 		canvas.setPointerCapture(event.pointerId);
 		const p = point(event);
+		lastPoint = p;
 		ctx.beginPath();
 		ctx.moveTo(p.x, p.y);
 	}
@@ -103,18 +106,26 @@
 	function move(event: PointerEvent) {
 		if (!drawing || !ctx) return;
 		const p = point(event);
+		if (lastPoint) {
+			strokeDistance += Math.hypot(p.x - lastPoint.x, p.y - lastPoint.y);
+			if (strokeDistance >= MIN_STROKE_PX) drew = true;
+		}
+		lastPoint = p;
 		ctx.lineTo(p.x, p.y);
 		ctx.stroke();
 	}
 
 	function up() {
 		drawing = false;
+		lastPoint = null;
 	}
 
 	function clearCanvas() {
 		if (!ctx || !canvas) return;
 		ctx.clearRect(0, 0, canvasCssW, canvasCssH);
 		drew = false;
+		strokeDistance = 0;
+		lastPoint = null;
 		syncCanvasSize(true);
 	}
 
@@ -328,6 +339,7 @@
 						onpointermove={move}
 						onpointerup={up}
 						onpointerleave={up}
+						onpointercancel={up}
 					></canvas>
 					<div class="pointer-events-none absolute inset-x-6 bottom-5 border-b border-dashed border-border"></div>
 					{#if !drew}

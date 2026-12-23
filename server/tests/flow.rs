@@ -180,6 +180,17 @@ async fn staff_modules_gates_and_admin_seek() {
             {"question_id": first["questions"][1]["id"], "choice_indices": [2]}
         ]
     });
+    let (status, _, saved) = call(
+        &app,
+        "POST",
+        "/api/progress",
+        Some(json!({"staff_id": "1003", "module_id": HANDLING, "position_seconds": 2.1})),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!((saved["position_seconds"].as_f64().unwrap() - 2.1).abs() < 0.001);
+
     let (status, _, attempt) = call(
         &app,
         "POST",
@@ -193,6 +204,23 @@ async fn staff_modules_gates_and_admin_seek() {
     assert_eq!(attempt["attempt_number"], 1);
     assert_eq!(attempt["unlocked_segment"], 0);
     assert!(attempt["segment_result"].is_null());
+
+    // Server must rewind position_seconds on failed attempt 1 without relying on client /api/progress
+    let (status, _, rewound) = call(
+        &app,
+        "POST",
+        &format!("/api/modules/{HANDLING}/start"),
+        Some(json!({"staff_id": "1003"})),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        (rewound["position_seconds"].as_f64().unwrap()
+            - first["start_seconds"].as_f64().unwrap())
+        .abs()
+            < 0.001
+    );
 
     let (status, _, attempt) = call(
         &app,
@@ -440,6 +468,21 @@ async fn update_requires_maintenance_mode() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(settings["maintenance"], true);
 
+    // Learner API routes return 503 during maintenance; admin callers still pass
+    let (status, _, _) = call(
+        &app,
+        "POST",
+        "/api/staff/validate",
+        Some(json!({"staff_id": "1001"})),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    let (status, _, _) = call(&app, "GET", "/api/modules?staff_id=1001", None, None).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    let (status, _, _) = call(&app, "GET", "/api/modules?staff_id=1001", None, Some(&cookie)).await;
+    assert_eq!(status, StatusCode::OK);
+
     // Do not call /api/admin/update while the flag is on. That runs git pull.
 
     let (status, _, off) = call(
@@ -455,6 +498,59 @@ async fn update_requires_maintenance_mode() {
     let (status, _, health) = call(&app, "GET", "/api/health", None, None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(health["maintenance"], false);
+    let (status, _, _) = call(&app, "GET", "/api/modules?staff_id=1001", None, None).await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn resolve_exceptions_for_completion_scopes_by_kind() {
+    let app_state = state().await;
+    let db = &app_state.db;
+    let module_id = uuid::Uuid::parse_str(HANDLING).unwrap();
+    let completion = db
+        .insert_completion(&tm_lms::models::NewCompletion {
+            staff_id: "1003".into(),
+            module_id,
+            doc_id: "SWP-1001".into(),
+            cycle: 999,
+            segment_results: json!({}),
+            signature_png: png(),
+            pdf: pdf(),
+        })
+        .await
+        .unwrap();
+    let fh_exc = db
+        .insert_exception(&tm_lms::models::NewException {
+            staff_id: Some("1003".into()),
+            module_id: Some(module_id),
+            completion_id: Some(completion.id),
+            kind: "filehold_upload".into(),
+            message: "upload failed".into(),
+            detail: json!({}),
+        })
+        .await
+        .unwrap();
+    let swp_exc = db
+        .insert_exception(&tm_lms::models::NewException {
+            staff_id: Some("1003".into()),
+            module_id: Some(module_id),
+            completion_id: Some(completion.id),
+            kind: "swp_update".into(),
+            message: "swp failed".into(),
+            detail: json!({}),
+        })
+        .await
+        .unwrap();
+
+    let resolved = db
+        .resolve_exceptions_for_completion(completion.id, "filehold_upload")
+        .await
+        .unwrap();
+    assert_eq!(resolved, 1);
+    assert!(db.get_exception(fh_exc).await.unwrap().unwrap().resolved_at.is_some());
+    assert!(db.get_exception(swp_exc).await.unwrap().unwrap().resolved_at.is_none());
+
+    db.clear_learner("1003").await.unwrap();
 }
 
 #[tokio::test]

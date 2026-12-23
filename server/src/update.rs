@@ -1,4 +1,5 @@
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use serde::Serialize;
@@ -6,6 +7,23 @@ use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 
 const OUTPUT_LIMIT: usize = 80_000;
+
+static UPDATE_RUNNING: AtomicBool = AtomicBool::new(false);
+
+pub struct UpdateGuard;
+
+impl Drop for UpdateGuard {
+    fn drop(&mut self) {
+        UPDATE_RUNNING.store(false, Ordering::SeqCst);
+    }
+}
+
+pub fn try_acquire() -> Option<UpdateGuard> {
+    UPDATE_RUNNING
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .ok()
+        .map(|_| UpdateGuard)
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChangePlan {
@@ -433,6 +451,14 @@ mod tests {
     fn package_lock_installs_without_cargo() {
         let plan = plan(&["package-lock.json".to_string()], false);
         assert!(plan.install && !plan.cargo);
+    }
+
+    #[test]
+    fn try_acquire_blocks_concurrent_updates_until_dropped() {
+        let guard = try_acquire().expect("first acquire should succeed");
+        assert!(try_acquire().is_none());
+        drop(guard);
+        assert!(try_acquire().is_some());
     }
 
     #[tokio::test]

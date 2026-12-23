@@ -11,6 +11,22 @@ use crate::models::*;
 
 const MIGRATE_LOCK: i64 = 8_675_309;
 
+#[derive(Debug, Clone)]
+pub struct GateAttemptOutcome {
+    pub attempt_number: i32,
+    pub action: &'static str,
+    pub segment_result: Option<&'static str>,
+    pub unlocked_segment: i32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GateAttemptError {
+    NotStarted,
+    NotActive,
+    AlreadyDecided,
+    NoTriesLeft,
+}
+
 #[derive(Clone)]
 pub struct Db {
     pool: Pool,
@@ -448,27 +464,125 @@ impl Db {
         Ok(())
     }
 
-    pub async fn mark_segment(
+    pub async fn record_gate_attempt(
         &self,
         staff_id: &str,
         module_id: Uuid,
-        position: i32,
-        result: &str,
-        unlocked_segment: i32,
-    ) -> anyhow::Result<()> {
-        let client = self.pool.get().await?;
-        let key = position.to_string();
-        client
-            .execute(
-                "UPDATE progress
-                 SET segment_results = segment_results || jsonb_build_object($3::text, $4::text),
-                     unlocked_segment = $5,
-                     updated_at = now()
-                 WHERE staff_id = $1 AND module_id = $2",
-                &[&staff_id, &module_id, &key, &result, &unlocked_segment],
+        segment_id: Uuid,
+        segment_position: i32,
+        start_seconds: f64,
+        attempts_allowed: i32,
+        passed: bool,
+        answers: &Value,
+    ) -> anyhow::Result<Result<GateAttemptOutcome, GateAttemptError>> {
+        let mut client = self.pool.get().await?;
+        let tx = client.transaction().await?;
+        let Some(progress_row) = tx
+            .query_opt(
+                "SELECT cycle, unlocked_segment, segment_results
+                 FROM progress
+                 WHERE staff_id = $1 AND module_id = $2
+                 FOR UPDATE",
+                &[&staff_id, &module_id],
+            )
+            .await?
+        else {
+            return Ok(Err(GateAttemptError::NotStarted));
+        };
+        let cycle: i32 = progress_row.get("cycle");
+        let unlocked_segment: i32 = progress_row.get("unlocked_segment");
+        let segment_results: Value = progress_row.get("segment_results");
+
+        if segment_position != unlocked_segment {
+            return Ok(Err(GateAttemptError::NotActive));
+        }
+        let key = segment_position.to_string();
+        if segment_results.get(&key).is_some() {
+            return Ok(Err(GateAttemptError::AlreadyDecided));
+        }
+        let count_row = tx
+            .query_one(
+                "SELECT COUNT(*)::int AS n FROM quiz_attempts
+                 WHERE staff_id = $1 AND segment_id = $2 AND cycle = $3",
+                &[&staff_id, &segment_id, &cycle],
             )
             .await?;
-        Ok(())
+        let used: i32 = count_row.get("n");
+        if used >= attempts_allowed {
+            return Ok(Err(GateAttemptError::NoTriesLeft));
+        }
+
+        let attempt_number = used + 1;
+        let attempt_id = Uuid::new_v4();
+        tx.execute(
+            "INSERT INTO quiz_attempts
+                (id, staff_id, segment_id, cycle, attempt_number, passed, answers)
+             VALUES ($1, $2, $3, $4, $5, $6, $7)",
+            &[
+                &attempt_id,
+                &staff_id,
+                &segment_id,
+                &cycle,
+                &attempt_number,
+                &passed,
+                answers,
+            ],
+        )
+        .await?;
+
+        let outcome = if passed {
+            let next_unlocked = segment_position + 1;
+            tx.execute(
+                "UPDATE progress
+                 SET segment_results = segment_results || jsonb_build_object($3::text, 'tick'::text),
+                     unlocked_segment = $4,
+                     updated_at = now()
+                 WHERE staff_id = $1 AND module_id = $2",
+                &[&staff_id, &module_id, &key, &next_unlocked],
+            )
+            .await?;
+            GateAttemptOutcome {
+                attempt_number,
+                action: "continue",
+                segment_result: Some("tick"),
+                unlocked_segment: next_unlocked,
+            }
+        } else if attempt_number < attempts_allowed {
+            tx.execute(
+                "UPDATE progress
+                 SET position_seconds = $3,
+                     updated_at = now()
+                 WHERE staff_id = $1 AND module_id = $2",
+                &[&staff_id, &module_id, &start_seconds],
+            )
+            .await?;
+            GateAttemptOutcome {
+                attempt_number,
+                action: "restart",
+                segment_result: None,
+                unlocked_segment,
+            }
+        } else {
+            let next_unlocked = segment_position + 1;
+            tx.execute(
+                "UPDATE progress
+                 SET segment_results = segment_results || jsonb_build_object($3::text, 'cross'::text),
+                     unlocked_segment = $4,
+                     updated_at = now()
+                 WHERE staff_id = $1 AND module_id = $2",
+                &[&staff_id, &module_id, &key, &next_unlocked],
+            )
+            .await?;
+            GateAttemptOutcome {
+                attempt_number,
+                action: "continue",
+                segment_result: Some("cross"),
+                unlocked_segment: next_unlocked,
+            }
+        };
+
+        tx.commit().await?;
+        Ok(Ok(outcome))
     }
 
     pub async fn mark_watched(&self, staff_id: &str, module_id: Uuid) -> anyhow::Result<()> {
@@ -480,53 +594,6 @@ impl Db {
                      updated_at = now()
                  WHERE staff_id = $1 AND module_id = $2",
                 &[&staff_id, &module_id],
-            )
-            .await?;
-        Ok(())
-    }
-
-    pub async fn attempt_count(
-        &self,
-        staff_id: &str,
-        segment_id: Uuid,
-        cycle: i32,
-    ) -> anyhow::Result<i32> {
-        let client = self.pool.get().await?;
-        let row = client
-            .query_one(
-                "SELECT COUNT(*)::int AS n FROM quiz_attempts
-                 WHERE staff_id = $1 AND segment_id = $2 AND cycle = $3",
-                &[&staff_id, &segment_id, &cycle],
-            )
-            .await?;
-        Ok(row.get("n"))
-    }
-
-    pub async fn insert_attempt(
-        &self,
-        staff_id: &str,
-        segment_id: Uuid,
-        cycle: i32,
-        attempt_number: i32,
-        passed: bool,
-        answers: &Value,
-    ) -> anyhow::Result<()> {
-        let client = self.pool.get().await?;
-        let id = Uuid::new_v4();
-        client
-            .execute(
-                "INSERT INTO quiz_attempts
-                    (id, staff_id, segment_id, cycle, attempt_number, passed, answers)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7)",
-                &[
-                    &id,
-                    &staff_id,
-                    &segment_id,
-                    &cycle,
-                    &attempt_number,
-                    &passed,
-                    answers,
-                ],
             )
             .await?;
         Ok(())
@@ -684,6 +751,7 @@ impl Db {
         work_area: Option<&str>,
         module_id: Option<Uuid>,
         limit: i64,
+        offset: i64,
     ) -> anyhow::Result<Vec<AdminCompletionRow>> {
         let client = self.pool.get().await?;
         let pattern = q
@@ -719,8 +787,8 @@ impl Db {
                    AND ($2::text IS NULL OR LOWER(COALESCE(e.work_area, '')) = LOWER($2))
                    AND ($3::uuid IS NULL OR c.module_id = $3)
                  ORDER BY c.completed_at DESC
-                 LIMIT $4",
-                &[&pattern, &area, &module_id, &limit],
+                 LIMIT $4 OFFSET $5",
+                &[&pattern, &area, &module_id, &limit, &offset],
             )
             .await?;
         Ok(rows
@@ -1081,6 +1149,23 @@ impl Db {
             )
             .await?;
         Ok(())
+    }
+
+    pub async fn resolve_exceptions_for_completion(
+        &self,
+        completion_id: Uuid,
+        kind: &str,
+    ) -> anyhow::Result<u64> {
+        let client = self.pool.get().await?;
+        let updated = client
+            .execute(
+                "UPDATE exceptions
+                 SET resolved_at = now()
+                 WHERE completion_id = $1 AND kind = $2 AND resolved_at IS NULL",
+                &[&completion_id, &kind],
+            )
+            .await?;
+        Ok(updated)
     }
 
     pub async fn touch_exception(&self, id: Uuid, message: &str) -> anyhow::Result<()> {
