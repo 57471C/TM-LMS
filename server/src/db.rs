@@ -573,6 +573,22 @@ impl Db {
         Ok(row.get("yes"))
     }
 
+    pub async fn has_completion_for_cycle(
+        &self,
+        staff_id: &str,
+        module_id: Uuid,
+        cycle: i32,
+    ) -> anyhow::Result<bool> {
+        let client = self.pool.get().await?;
+        let row = client
+            .query_one(
+                "SELECT EXISTS(SELECT 1 FROM completions WHERE staff_id = $1 AND module_id = $2 AND cycle = $3) AS yes",
+                &[&staff_id, &module_id, &cycle],
+            )
+            .await?;
+        Ok(row.get("yes"))
+    }
+
     pub async fn insert_completion(
         &self,
         draft: &NewCompletion,
@@ -582,8 +598,8 @@ impl Db {
         let row = client
             .query_one(
                 "INSERT INTO completions
-                    (id, staff_id, module_id, doc_id, segment_results, signature_png, pdf)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7)
+                    (id, staff_id, module_id, doc_id, cycle, segment_results, signature_png, pdf)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
                  RETURNING id, staff_id, module_id, doc_id, completed_at, segment_results,
                            signature_png, pdf, swp_status, filehold_status, filehold_id",
                 &[
@@ -591,6 +607,7 @@ impl Db {
                     &draft.staff_id,
                     &draft.module_id,
                     &draft.doc_id,
+                    &draft.cycle,
                     &draft.segment_results,
                     &draft.signature_png,
                     &draft.pdf,
@@ -797,48 +814,200 @@ impl Db {
             )
             .await?;
         }
-        tx.execute("DELETE FROM segments WHERE module_id = $1", &[&id])
-            .await?;
-        for (position, segment) in draft.segments.iter().enumerate() {
-            let segment_id = Uuid::new_v4();
-            let position = i32::try_from(position).unwrap_or(i32::MAX);
-            tx.execute(
-                "INSERT INTO segments (id, module_id, position, title, start_seconds, gate_seconds)
-                 VALUES ($1, $2, $3, $4, $5, $6)",
-                &[
-                    &segment_id,
-                    &id,
-                    &position,
-                    &segment.title,
-                    &segment.start_seconds,
-                    &segment.gate_seconds,
-                ],
+        let existing_seg_rows = tx
+            .query(
+                "SELECT id, position, title, start_seconds, gate_seconds
+                 FROM segments WHERE module_id = $1 ORDER BY position",
+                &[&id],
             )
             .await?;
-            for (qpos, question) in segment.questions.iter().enumerate() {
-                let qid = Uuid::new_v4();
-                let qpos = i32::try_from(qpos).unwrap_or(i32::MAX);
-                let choices = Value::Array(
-                    question
-                        .choices
-                        .iter()
-                        .cloned()
-                        .map(Value::String)
-                        .collect(),
-                );
+        let existing_seg_ids: Vec<Uuid> =
+            existing_seg_rows.iter().map(|row| row.get("id")).collect();
+        let existing_q_rows = if existing_seg_ids.is_empty() {
+            Vec::new()
+        } else {
+            tx.query(
+                "SELECT id, segment_id, position, prompt, choices, correct_indices
+                 FROM questions WHERE segment_id = ANY($1)
+                 ORDER BY position",
+                &[&existing_seg_ids],
+            )
+            .await?
+        };
+        let mut existing_segments: Vec<SegmentFull> = existing_seg_rows
+            .iter()
+            .map(|row| SegmentFull {
+                id: row.get("id"),
+                position: row.get("position"),
+                title: row.get("title"),
+                start_seconds: row.get("start_seconds"),
+                gate_seconds: row.get("gate_seconds"),
+                questions: Vec::new(),
+            })
+            .collect();
+        for row in existing_q_rows {
+            let segment_id: Uuid = row.get("segment_id");
+            let choices = string_list(row.get("choices"));
+            if let Some(segment) = existing_segments
+                .iter_mut()
+                .find(|segment| segment.id == segment_id)
+            {
+                segment.questions.push(QuestionFull {
+                    id: row.get("id"),
+                    position: row.get("position"),
+                    prompt: row.get("prompt"),
+                    choices,
+                    correct_indices: row.get("correct_indices"),
+                });
+            }
+        }
+        if !segments_match(&existing_segments, &draft.segments) {
+            let new_len = i32::try_from(draft.segments.len()).unwrap_or(i32::MAX);
+            tx.execute(
+                "DELETE FROM segments WHERE module_id = $1 AND position >= $2",
+                &[&id, &new_len],
+            )
+            .await?;
+            for (position, segment) in draft.segments.iter().enumerate() {
+                let pos_i32 = i32::try_from(position).unwrap_or(i32::MAX);
+                if let Some(old_seg) = existing_segments.get(position) {
+                    tx.execute(
+                        "UPDATE segments
+                         SET title = $2, start_seconds = $3, gate_seconds = $4
+                         WHERE id = $1",
+                        &[
+                            &old_seg.id,
+                            &segment.title,
+                            &segment.start_seconds,
+                            &segment.gate_seconds,
+                        ],
+                    )
+                    .await?;
+                    let q_len = i32::try_from(segment.questions.len()).unwrap_or(i32::MAX);
+                    tx.execute(
+                        "DELETE FROM questions WHERE segment_id = $1 AND position >= $2",
+                        &[&old_seg.id, &q_len],
+                    )
+                    .await?;
+                    for (qpos, question) in segment.questions.iter().enumerate() {
+                        let qpos_i32 = i32::try_from(qpos).unwrap_or(i32::MAX);
+                        let choices = Value::Array(
+                            question
+                                .choices
+                                .iter()
+                                .cloned()
+                                .map(Value::String)
+                                .collect(),
+                        );
+                        if let Some(old_q) = old_seg.questions.get(qpos) {
+                            tx.execute(
+                                "UPDATE questions
+                                 SET prompt = $2, choices = $3, correct_indices = $4
+                                 WHERE id = $1",
+                                &[
+                                    &old_q.id,
+                                    &question.prompt,
+                                    &choices,
+                                    &question.correct_indices,
+                                ],
+                            )
+                            .await?;
+                        } else {
+                            let qid = Uuid::new_v4();
+                            tx.execute(
+                                "INSERT INTO questions (id, segment_id, position, prompt, choices, correct_indices)
+                                 VALUES ($1, $2, $3, $4, $5, $6)",
+                                &[
+                                    &qid,
+                                    &old_seg.id,
+                                    &qpos_i32,
+                                    &question.prompt,
+                                    &choices,
+                                    &question.correct_indices,
+                                ],
+                            )
+                            .await?;
+                        }
+                    }
+                } else {
+                    let segment_id = Uuid::new_v4();
+                    tx.execute(
+                        "INSERT INTO segments (id, module_id, position, title, start_seconds, gate_seconds)
+                         VALUES ($1, $2, $3, $4, $5, $6)",
+                        &[
+                            &segment_id,
+                            &id,
+                            &pos_i32,
+                            &segment.title,
+                            &segment.start_seconds,
+                            &segment.gate_seconds,
+                        ],
+                    )
+                    .await?;
+                    for (qpos, question) in segment.questions.iter().enumerate() {
+                        let qid = Uuid::new_v4();
+                        let qpos_i32 = i32::try_from(qpos).unwrap_or(i32::MAX);
+                        let choices = Value::Array(
+                            question
+                                .choices
+                                .iter()
+                                .cloned()
+                                .map(Value::String)
+                                .collect(),
+                        );
+                        tx.execute(
+                            "INSERT INTO questions (id, segment_id, position, prompt, choices, correct_indices)
+                             VALUES ($1, $2, $3, $4, $5, $6)",
+                            &[
+                                &qid,
+                                &segment_id,
+                                &qpos_i32,
+                                &question.prompt,
+                                &choices,
+                                &question.correct_indices,
+                            ],
+                        )
+                        .await?;
+                    }
+                }
+            }
+            if existing_segments.is_empty() && !draft.segments.is_empty() {
                 tx.execute(
-                    "INSERT INTO questions (id, segment_id, position, prompt, choices, correct_indices)
-                     VALUES ($1, $2, $3, $4, $5, $6)",
-                    &[
-                        &qid,
-                        &segment_id,
-                        &qpos,
-                        &question.prompt,
-                        &choices,
-                        &question.correct_indices,
-                    ],
+                    "UPDATE progress
+                     SET unlocked_segment = 0,
+                         segment_results = '{}'::jsonb,
+                         updated_at = now()
+                     WHERE module_id = $1",
+                    &[&id],
                 )
                 .await?;
+            } else if draft.segments.len() < existing_segments.len() {
+                if draft.segments.is_empty() {
+                    tx.execute(
+                        "UPDATE progress
+                         SET unlocked_segment = LEAST(unlocked_segment, 1),
+                             segment_results = '{}'::jsonb,
+                             updated_at = now()
+                         WHERE module_id = $1",
+                        &[&id],
+                    )
+                    .await?;
+                } else {
+                    tx.execute(
+                        "UPDATE progress
+                         SET unlocked_segment = LEAST(unlocked_segment, $2),
+                             segment_results = COALESCE(
+                                 (SELECT jsonb_object_agg(k, v)
+                                  FROM jsonb_each(segment_results) AS e(k, v)
+                                  WHERE k ~ '^[0-9]+$' AND k::int < $2),
+                                 '{}'::jsonb
+                             ),
+                             updated_at = now()
+                         WHERE module_id = $1",
+                        &[&id, &new_len],
+                    )
+                    .await?;
+                }
             }
         }
         tx.commit().await?;
@@ -944,6 +1113,145 @@ impl Db {
             .await?;
         Ok(())
     }
+
+    pub async fn ensure_session_secret(&self) -> anyhow::Result<String> {
+        let client = self.pool.get().await?;
+        if let Some(row) = client
+            .query_opt("SELECT value FROM settings WHERE key = 'session_secret'", &[])
+            .await?
+        {
+            let value: String = row.get("value");
+            let trimmed = value.trim();
+            if !trimmed.is_empty() && trimmed != "dev-secret-change-me" {
+                return Ok(trimmed.to_string());
+            }
+        }
+        let generated = crate::auth::generate_session_secret();
+        client
+            .execute(
+                "INSERT INTO settings (key, value) VALUES ('session_secret', $1)
+                 ON CONFLICT (key) DO UPDATE
+                 SET value = EXCLUDED.value
+                 WHERE settings.value = '' OR settings.value = 'dev-secret-change-me'",
+                &[&generated],
+            )
+            .await?;
+        let row = client
+            .query_one("SELECT value FROM settings WHERE key = 'session_secret'", &[])
+            .await?;
+        Ok(row.get("value"))
+    }
+
+    pub async fn list_admin_users(&self) -> anyhow::Result<Vec<AdminUser>> {
+        let client = self.pool.get().await?;
+        let rows = client
+            .query(
+                "SELECT id, username, active, created_at, updated_at
+                 FROM admin_users
+                 ORDER BY LOWER(username), username",
+                &[],
+            )
+            .await?;
+        Ok(rows.iter().map(admin_user_from).collect())
+    }
+
+    pub async fn get_admin_user_by_id(&self, id: Uuid) -> anyhow::Result<Option<AdminUserAuth>> {
+        let client = self.pool.get().await?;
+        let row = client
+            .query_opt(
+                "SELECT id, username, password_hash, active, created_at, updated_at
+                 FROM admin_users WHERE id = $1",
+                &[&id],
+            )
+            .await?;
+        Ok(row.as_ref().map(admin_user_auth_from))
+    }
+
+    pub async fn get_admin_user_by_username(
+        &self,
+        username: &str,
+    ) -> anyhow::Result<Option<AdminUserAuth>> {
+        let client = self.pool.get().await?;
+        let row = client
+            .query_opt(
+                "SELECT id, username, password_hash, active, created_at, updated_at
+                 FROM admin_users WHERE LOWER(username) = LOWER($1)",
+                &[&username],
+            )
+            .await?;
+        Ok(row.as_ref().map(admin_user_auth_from))
+    }
+
+    pub async fn create_admin_user(
+        &self,
+        username: &str,
+        password_hash: &str,
+    ) -> anyhow::Result<AdminUser> {
+        let client = self.pool.get().await?;
+        let id = Uuid::new_v4();
+        let row = client
+            .query_one(
+                "INSERT INTO admin_users (id, username, password_hash, active)
+                 VALUES ($1, $2, $3, TRUE)
+                 RETURNING id, username, active, created_at, updated_at",
+                &[&id, &username, &password_hash],
+            )
+            .await?;
+        Ok(admin_user_from(&row))
+    }
+
+    pub async fn update_admin_user(
+        &self,
+        id: Uuid,
+        username: &str,
+        active: bool,
+        password_hash: Option<&str>,
+    ) -> anyhow::Result<Option<AdminUser>> {
+        let client = self.pool.get().await?;
+        let row = if let Some(hash) = password_hash {
+            client
+                .query_opt(
+                    "UPDATE admin_users
+                     SET username = $2, active = $3, password_hash = $4, updated_at = now()
+                     WHERE id = $1
+                     RETURNING id, username, active, created_at, updated_at",
+                    &[&id, &username, &active, &hash],
+                )
+                .await?
+        } else {
+            client
+                .query_opt(
+                    "UPDATE admin_users
+                     SET username = $2, active = $3, updated_at = now()
+                     WHERE id = $1
+                     RETURNING id, username, active, created_at, updated_at",
+                    &[&id, &username, &active],
+                )
+                .await?
+        };
+        Ok(row.as_ref().map(admin_user_from))
+    }
+
+    pub async fn set_admin_password(&self, id: Uuid, password_hash: &str) -> anyhow::Result<bool> {
+        let client = self.pool.get().await?;
+        let n = client
+            .execute(
+                "UPDATE admin_users
+                 SET password_hash = $2, updated_at = now()
+                 WHERE id = $1",
+                &[&id, &password_hash],
+            )
+            .await?;
+        Ok(n > 0)
+    }
+
+    pub async fn delete_admin_user(&self, id: Uuid) -> anyhow::Result<bool> {
+        let client = self.pool.get().await?;
+        let n = client
+            .execute("DELETE FROM admin_users WHERE id = $1", &[&id])
+            .await?;
+        Ok(n > 0)
+    }
 }
 
 async fn apply_migrations(client: &mut deadpool_postgres::Client) -> anyhow::Result<()> {
@@ -986,7 +1294,56 @@ async fn apply_migrations(client: &mut deadpool_postgres::Client) -> anyhow::Res
         tx.commit().await?;
         tracing::info!("applied {name}");
     }
+    seed_default_admins(client).await?;
     Ok(())
+}
+
+async fn seed_default_admins(client: &mut deadpool_postgres::Client) -> anyhow::Result<()> {
+    let row = client
+        .query_one("SELECT COUNT(*)::bigint AS n FROM admin_users", &[])
+        .await?;
+    let count: i64 = row.get("n");
+    if count > 0 {
+        return Ok(());
+    }
+    for username in ["Ryan", "Terry"] {
+        let id = Uuid::new_v4();
+        let hash = crate::auth::hash_password(crate::auth::DEFAULT_ADMIN_PASSWORD);
+        client
+            .execute(
+                "INSERT INTO admin_users (id, username, password_hash, active)
+                 VALUES ($1, $2, $3, TRUE)
+                 ON CONFLICT DO NOTHING",
+                &[&id, &username, &hash],
+            )
+            .await?;
+    }
+    tracing::info!("seeded default admin users: Ryan, Terry");
+    Ok(())
+}
+
+fn segments_match(existing: &[SegmentFull], draft: &[NewSegment]) -> bool {
+    if existing.len() != draft.len() {
+        return false;
+    }
+    for (old_seg, new_seg) in existing.iter().zip(draft.iter()) {
+        if old_seg.title != new_seg.title
+            || (old_seg.start_seconds - new_seg.start_seconds).abs() >= 1e-9
+            || (old_seg.gate_seconds - new_seg.gate_seconds).abs() >= 1e-9
+            || old_seg.questions.len() != new_seg.questions.len()
+        {
+            return false;
+        }
+        for (old_q, new_q) in old_seg.questions.iter().zip(new_seg.questions.iter()) {
+            if old_q.prompt != new_q.prompt
+                || old_q.choices != new_q.choices
+                || old_q.correct_indices != new_q.correct_indices
+            {
+                return false;
+            }
+        }
+    }
+    true
 }
 
 fn module_list_item(row: Row) -> ModuleListItem {
@@ -1076,6 +1433,23 @@ fn exception_from(row: &Row) -> ExceptionRow {
     }
 }
 
+fn admin_user_from(row: &Row) -> AdminUser {
+    AdminUser {
+        id: row.get("id"),
+        username: row.get("username"),
+        active: row.get("active"),
+        created_at: row.get("created_at"),
+        updated_at: row.get("updated_at"),
+    }
+}
+
+fn admin_user_auth_from(row: &Row) -> AdminUserAuth {
+    AdminUserAuth {
+        user: admin_user_from(row),
+        password_hash: row.get("password_hash"),
+    }
+}
+
 fn string_list(value: Value) -> Vec<String> {
     value
         .as_array()
@@ -1086,4 +1460,60 @@ fn string_list(value: Value) -> Vec<String> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_existing() -> Vec<SegmentFull> {
+        vec![SegmentFull {
+            id: Uuid::new_v4(),
+            position: 0,
+            title: "Seg 1".into(),
+            start_seconds: 0.0,
+            gate_seconds: 10.0,
+            questions: vec![QuestionFull {
+                id: Uuid::new_v4(),
+                position: 0,
+                prompt: "Ready?".into(),
+                choices: vec!["Yes".into(), "No".into()],
+                correct_indices: vec![0],
+            }],
+        }]
+    }
+
+    fn sample_draft() -> Vec<NewSegment> {
+        vec![NewSegment {
+            title: "Seg 1".into(),
+            start_seconds: 0.0,
+            gate_seconds: 10.0,
+            questions: vec![NewQuestion {
+                prompt: "Ready?".into(),
+                choices: vec!["Yes".into(), "No".into()],
+                correct_indices: vec![0],
+            }],
+        }]
+    }
+
+    #[test]
+    fn segments_match_detects_identical_and_changed_segments() {
+        let existing = sample_existing();
+        let draft = sample_draft();
+        assert!(segments_match(&existing, &draft));
+
+        let mut changed_time = sample_draft();
+        changed_time[0].gate_seconds = 12.0;
+        assert!(!segments_match(&existing, &changed_time));
+
+        let mut changed_choice = sample_draft();
+        changed_choice[0].questions[0].choices[1] = "Maybe".into();
+        assert!(!segments_match(&existing, &changed_choice));
+
+        let mut changed_key = sample_draft();
+        changed_key[0].questions[0].correct_indices = vec![1];
+        assert!(!segments_match(&existing, &changed_key));
+
+        assert!(!segments_match(&existing, &[]));
+    }
 }

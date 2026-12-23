@@ -324,7 +324,7 @@ async fn staff_modules_gates_and_admin_seek() {
         &app,
         "POST",
         "/api/admin/login",
-        Some(json!({"username": "admin", "password": "admin"})),
+        Some(json!({"username": "Ryan", "password": "TripleM"})),
         None,
     )
     .await;
@@ -402,7 +402,7 @@ async fn update_requires_maintenance_mode() {
         &app,
         "POST",
         "/api/admin/login",
-        Some(json!({"username": "admin", "password": "admin"})),
+        Some(json!({"username": "Ryan", "password": "TripleM"})),
         None,
     )
     .await;
@@ -465,7 +465,7 @@ async fn multi_work_areas_and_admin_work_areas() {
         &app,
         "POST",
         "/api/admin/login",
-        Some(json!({"username": "admin", "password": "admin"})),
+        Some(json!({"username": "Ryan", "password": "TripleM"})),
         None,
     )
     .await;
@@ -675,7 +675,7 @@ async fn multi_correct_question_grading_and_review() {
         &app,
         "POST",
         "/api/admin/login",
-        Some(json!({"username": "admin", "password": "admin"})),
+        Some(json!({"username": "Ryan", "password": "TripleM"})),
         None,
     )
     .await;
@@ -845,7 +845,7 @@ async fn staff_member_allocation_and_strict_lookup() {
         &app,
         "POST",
         "/api/admin/login",
-        Some(json!({"username": "admin", "password": "admin"})),
+        Some(json!({"username": "Ryan", "password": "TripleM"})),
         None,
     )
     .await;
@@ -1054,6 +1054,260 @@ async fn staff_member_allocation_and_strict_lookup() {
         "/api/admin/modules",
         Some(make_payload(Some(&module_id), vec![], vec![], false)),
         Some(&cookie),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn edit_preserves_attempts_no_duplicate_cycle_and_admin_preview() {
+    let app = app(state().await);
+    let (status, cookie, _) = call(
+        &app,
+        "POST",
+        "/api/admin/login",
+        Some(json!({"username": "Ryan", "password": "TripleM"})),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let cookie = cookie.split(';').next().unwrap().to_string();
+
+    // Start hidden draft module as admin
+    let (status, _, play) = call(
+        &app,
+        "POST",
+        &format!("/api/modules/{HIDDEN}/start"),
+        Some(json!({"staff_id": "1003"})),
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(play["cycle_completed"], false);
+    let seg_id_before = play["segments"][0]["id"].as_str().unwrap().to_string();
+    let q_id = play["segments"][0]["questions"][0]["id"].as_str().unwrap().to_string();
+
+    // Admin can answer hidden module gate
+    let (status, _, ans) = call(
+        &app,
+        "POST",
+        &format!("/api/modules/{HIDDEN}/answer"),
+        Some(json!({
+            "staff_id": "1003",
+            "segment_id": seg_id_before,
+            "answers": [{"question_id": q_id, "choice_indices": [0]}]
+        })),
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{ans}");
+    assert_eq!(ans["passed"], true);
+
+    // Edit title only: segment ID and saved quiz_attempts must survive
+    let (status, _, detail) = call(
+        &app,
+        "GET",
+        &format!("/api/admin/modules/{HIDDEN}"),
+        None,
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let mut updated = detail.clone();
+    updated["title"] = json!("Draft - edited title");
+    let (status, _, _) = call(&app, "POST", "/api/admin/modules", Some(updated), Some(&cookie)).await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, _, review) = call(
+        &app,
+        "GET",
+        &format!("/api/modules/{HIDDEN}/review?staff_id=1003"),
+        None,
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{review}");
+    assert_eq!(review["segments"][0]["questions"][0]["chosen_indices"], json!([0]));
+
+    // Complete hidden module as admin succeeds
+    let payload = json!({
+        "staff_id": "1003",
+        "module_id": HIDDEN,
+        "confirmed": true,
+        "signature_png_base64": base64::engine::general_purpose::STANDARD.encode(png()),
+        "pdf_base64": base64::engine::general_purpose::STANDARD.encode(pdf())
+    });
+    let (status, _, done) = call(&app, "POST", "/api/completions", Some(payload.clone()), Some(&cookie)).await;
+    assert_eq!(status, StatusCode::OK, "{done}");
+
+    // Second completion & review in the same cycle rejected with 409
+    let (status, _, _) = call(&app, "POST", "/api/completions", Some(payload), Some(&cookie)).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (status, _, _) = call(
+        &app,
+        "GET",
+        &format!("/api/modules/{HIDDEN}/review?staff_id=1003"),
+        None,
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (status, _, play_after) = call(
+        &app,
+        "POST",
+        &format!("/api/modules/{HIDDEN}/start"),
+        Some(json!({"staff_id": "1003"})),
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(play_after["cycle_completed"], true);
+
+    // Unauthenticated learner still blocked from hidden draft
+    let (status, _, _) = call(
+        &app,
+        "GET",
+        &format!("/api/modules/{HIDDEN}/review?staff_id=1003"),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // Restore title
+    let (status, _, _) = call(&app, "POST", "/api/admin/modules", Some(detail), Some(&cookie)).await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn admin_users_login_password_change_and_reset() {
+    let app = app(state().await);
+
+    // Legacy admin/admin rejected
+    let (status, _, _) = call(
+        &app,
+        "POST",
+        "/api/admin/login",
+        Some(json!({"username": "admin", "password": "admin"})),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    // Ryan and Terry seeded with TripleM
+    let (status, ryan_cookie, ryan_login) = call(
+        &app,
+        "POST",
+        "/api/admin/login",
+        Some(json!({"username": "Ryan", "password": "TripleM"})),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{ryan_login}");
+    let ryan_cookie = ryan_cookie.split(';').next().unwrap().to_string();
+    let ryan_id = ryan_login["user"]["id"].as_str().unwrap().to_string();
+
+    let (status, terry_cookie, terry_login) = call(
+        &app,
+        "POST",
+        "/api/admin/login",
+        Some(json!({"username": "Terry", "password": "TripleM"})),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{terry_login}");
+    let terry_cookie = terry_cookie.split(';').next().unwrap().to_string();
+    let terry_id = terry_login["user"]["id"].as_str().unwrap().to_string();
+
+    // Terry changes own password
+    let (status, _, _) = call(
+        &app,
+        "POST",
+        "/api/admin/me/password",
+        Some(json!({"current_password": "TripleM", "new_password": "NewPassword123"})),
+        Some(&terry_cookie),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, _, _) = call(
+        &app,
+        "POST",
+        "/api/admin/login",
+        Some(json!({"username": "Terry", "password": "TripleM"})),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    // Ryan resets Terry's password back to TripleM
+    let (status, _, reset) = call(
+        &app,
+        "POST",
+        &format!("/api/admin/users/{terry_id}/reset-password"),
+        None,
+        Some(&ryan_cookie),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{reset}");
+    let (status, _, _) = call(
+        &app,
+        "POST",
+        "/api/admin/login",
+        Some(json!({"username": "Terry", "password": "TripleM"})),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // Self-delete and self-disable refused
+    let (status, _, _) = call(
+        &app,
+        "DELETE",
+        &format!("/api/admin/users/{ryan_id}"),
+        None,
+        Some(&ryan_cookie),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _, _) = call(
+        &app,
+        "PUT",
+        &format!("/api/admin/users/{ryan_id}"),
+        Some(json!({"active": false})),
+        Some(&ryan_cookie),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // Create, update, and delete temporary operator
+    let (status, _, created) = call(
+        &app,
+        "POST",
+        "/api/admin/users",
+        Some(json!({"username": "TempOp"})),
+        Some(&ryan_cookie),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    let temp_id = created["id"].as_str().unwrap().to_string();
+
+    let (status, _, _) = call(
+        &app,
+        "PUT",
+        &format!("/api/admin/users/{temp_id}"),
+        Some(json!({"username": "TempOp2", "active": false})),
+        Some(&ryan_cookie),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, _, _) = call(
+        &app,
+        "DELETE",
+        &format!("/api/admin/users/{temp_id}"),
+        None,
+        Some(&ryan_cookie),
     )
     .await;
     assert_eq!(status, StatusCode::OK);

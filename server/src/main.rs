@@ -36,8 +36,11 @@ async fn run() -> anyhow::Result<()> {
         }
     }
     let video_base = Arc::new(RwLock::new(PathBuf::from(video_path.trim())));
-    let session_secret =
-        std::env::var("SESSION_SECRET").unwrap_or_else(|_| "dev-secret-change-me".to_string());
+    let env_secret = std::env::var("SESSION_SECRET").ok();
+    let session_secret = match env_secret.as_deref().map(str::trim) {
+        Some(val) if !val.is_empty() && val != "dev-secret-change-me" => val.to_string(),
+        _ => db.ensure_session_secret().await?,
+    };
     let bind = std::env::var("BIND").unwrap_or_else(|_| "0.0.0.0:8081".to_string());
     tracing::info!(%bind, video_base = %video_base.read().unwrap_or_else(|err| err.into_inner()).display(), "tm-lms listening");
 

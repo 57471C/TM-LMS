@@ -164,9 +164,25 @@ pub struct NewCompletion {
     pub staff_id: String,
     pub module_id: Uuid,
     pub doc_id: String,
+    pub cycle: i32,
     pub segment_results: Value,
     pub signature_png: Vec<u8>,
     pub pdf: Vec<u8>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AdminUser {
+    pub id: Uuid,
+    pub username: String,
+    pub active: bool,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone)]
+pub struct AdminUserAuth {
+    pub user: AdminUser,
+    pub password_hash: String,
 }
 
 #[derive(Debug, Clone)]

@@ -27,6 +27,7 @@ export type PlayState = {
 	segment_results: Record<string, string>;
 	segments: PlaySegment[];
 	has_completion: boolean;
+	cycle_completed?: boolean;
 };
 
 export type AnswerResponse = {

@@ -64,6 +64,8 @@
 				? play.unlocked_segment >= play.segments.length
 				: play.unlocked_segment >= 1),
 	);
+	const cycleCompleted = $derived(play?.cycle_completed === true);
+	const canSignOff = $derived(gatesDone && !cycleCompleted);
 	const quizShowing = $derived(quizOpen && !!renderedQuizSegment);
 	const completeShowing = $derived(gatesDone && videoEnded && !quizOpen);
 	const overlayActive = $derived(quizShowing || completeShowing);
@@ -719,7 +721,7 @@
 					</div>
 
 					<div class="flex flex-wrap items-center gap-2">
-						{#if gatesDone}
+						{#if canSignOff}
 							<a
 								href={`/modules/${play.module_id}/sign`}
 								class="btn btn-success h-[44px] px-4 text-[14px]"
@@ -727,6 +729,16 @@
 								<span>Sign and Finish</span>
 								<ArrowRight class="h-4 w-4" strokeWidth={2} aria-hidden="true" />
 							</a>
+						{:else if gatesDone && cycleCompleted}
+							<button
+								type="button"
+								onclick={() => void refresher()}
+								disabled={pending}
+								class="btn btn-secondary h-[44px] px-4 text-[14px]"
+							>
+								<RotateCcw class="h-4 w-4" strokeWidth={2} aria-hidden="true" />
+								<span>Take Refresher Again</span>
+							</button>
 						{/if}
 						{#if fullscreenSupported}
 							<button
@@ -928,19 +940,25 @@
 							Training Video Complete
 						</h2>
 						<p class="text-[14px] leading-[1.5] text-ink-secondary">
-							{totalCheckpoints === 0
-								? "Video watched in full. Continue below to sign and complete this module."
-								: "All checkpoints complete. Continue below to sign and finish this module."}
+							{#if cycleCompleted}
+								This attempt is already signed off. Start a refresher to complete this module again.
+							{:else if totalCheckpoints === 0}
+								Video watched in full. Continue below to sign and complete this module.
+							{:else}
+								All checkpoints complete. Continue below to sign and finish this module.
+							{/if}
 						</p>
 					</div>
 					<div class="flex flex-col items-stretch justify-center gap-2 sm:flex-row sm:flex-wrap sm:items-center">
-						<a
-							href={`/modules/${play.module_id}/sign`}
-							class="btn btn-success h-[44px] px-5 text-[14px]"
-						>
-							<span>Sign and Finish</span>
-							<ArrowRight class="h-4 w-4" strokeWidth={2} aria-hidden="true" />
-						</a>
+						{#if canSignOff}
+							<a
+								href={`/modules/${play.module_id}/sign`}
+								class="btn btn-success h-[44px] px-5 text-[14px]"
+							>
+								<span>Sign and Finish</span>
+								<ArrowRight class="h-4 w-4" strokeWidth={2} aria-hidden="true" />
+							</a>
+						{/if}
 						<button
 							type="button"
 							onclick={() => void refresher()}
@@ -990,9 +1008,13 @@
 					<div class="flex-1 overflow-y-auto p-4">
 						{#if play.segments.length === 0}
 							<p class="text-[14px] leading-[1.55] text-ink-secondary">
-								{gatesDone
-									? "Video watched in full. Continue below to sign and complete this module."
-									: "Watch this training video to the end to unlock sign-off."}
+								{#if cycleCompleted}
+									This attempt is already signed off. Start a refresher to complete this module again.
+								{:else if gatesDone}
+									Video watched in full. Continue below to sign and complete this module.
+								{:else}
+									Watch this training video to the end to unlock sign-off.
+								{/if}
 							</p>
 						{:else}
 							<ol class="divide-y divide-border-subtle">
@@ -1019,7 +1041,7 @@
 
 					{#if gatesDone || play.has_completion}
 						<div class="flex flex-wrap items-center gap-2 border-t border-border-subtle bg-canvas p-4">
-							{#if gatesDone}
+							{#if canSignOff}
 								<a
 									href={`/modules/${play.module_id}/sign`}
 									class="btn btn-success h-[44px] flex-1 px-4 text-[14px]"

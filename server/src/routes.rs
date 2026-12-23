@@ -4,7 +4,7 @@ use std::sync::{Arc, RwLock};
 use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::{header, HeaderMap, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use base64::Engine;
 use serde::{Deserialize, Serialize};
@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 use tower_http::trace::TraceLayer;
 use uuid::Uuid;
 
-use crate::auth::{self, admin_credentials_ok};
+use crate::auth;
 use crate::db::Db;
 use crate::integrations::{
     build_swp_filehold_document, check_api_key, check_base_url, check_endpoint,
@@ -48,6 +48,19 @@ pub fn app(state: AppState) -> Router {
         .route("/api/admin/login", post(admin_login))
         .route("/api/admin/logout", post(admin_logout))
         .route("/api/admin/me", get(admin_me))
+        .route("/api/admin/me/password", post(admin_change_own_password))
+        .route(
+            "/api/admin/users",
+            get(admin_list_users).post(admin_create_user),
+        )
+        .route(
+            "/api/admin/users/{id}",
+            put(admin_update_user).delete(admin_delete_user),
+        )
+        .route(
+            "/api/admin/users/{id}/reset-password",
+            post(admin_reset_user_password),
+        )
         .route("/api/admin/exceptions", get(list_exceptions))
         .route("/api/admin/exceptions/{id}/retry", post(retry_exception))
         .route("/api/admin/completions", get(admin_completions))
@@ -234,7 +247,7 @@ async fn admin_search_staff(
     headers: HeaderMap,
     Query(query): Query<StaffSearchQuery>,
 ) -> Result<Json<Vec<Employee>>, ApiError> {
-    require_admin(&headers, &state.session_secret)?;
+    require_admin(&state, &headers).await?;
     let matches = state
         .db
         .search_employees(query.q.as_deref().unwrap_or(""), 20)
@@ -247,7 +260,7 @@ async fn admin_lookup_staff(
     headers: HeaderMap,
     Json(body): Json<StaffBody>,
 ) -> Result<Json<Employee>, ApiError> {
-    require_admin(&headers, &state.session_secret)?;
+    require_admin(&state, &headers).await?;
     let staff_id = clean_staff_id(&body.staff_id)?;
     let employee = resolve_employee(&state, &staff_id, false).await?;
     Ok(Json(employee))
@@ -263,7 +276,7 @@ async fn admin_lookup_swp_doc(
     headers: HeaderMap,
     Json(body): Json<DocLookupBody>,
 ) -> Result<Json<Value>, ApiError> {
-    require_admin(&headers, &state.session_secret)?;
+    require_admin(&state, &headers).await?;
     let doc_id = body.doc_id.trim();
     if doc_id.is_empty() {
         return Err(ApiError::bad("Enter a DocID"));
@@ -516,6 +529,7 @@ struct PlayState {
     segment_results: Value,
     segments: Vec<SegmentOut>,
     has_completion: bool,
+    cycle_completed: bool,
 }
 
 fn allowed_seconds(segments: &[SegmentFull], unlocked: i32) -> f64 {
@@ -582,7 +596,7 @@ async fn start_module(
         .get_employee(&staff_id)
         .await?
         .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Unknown StaffID"))?;
-    let admin = auth::is_admin(&headers, &state.session_secret);
+    let admin = is_valid_admin(&state, &headers).await;
     let (module, segments) = load_visible_module(&state, id, &employee, admin).await?;
     let progress = if body.refresher {
         let existing = state.db.get_progress(&staff_id, id).await?;
@@ -602,11 +616,16 @@ async fn start_module(
         state.db.ensure_progress(&staff_id, id).await?
     };
     let has_completion = state.db.has_completion(&staff_id, id).await?;
+    let cycle_completed = state
+        .db
+        .has_completion_for_cycle(&staff_id, id, progress.cycle)
+        .await?;
     Ok(Json(play_state(
         module,
         segments,
         progress,
         has_completion,
+        cycle_completed,
         admin,
     )))
 }
@@ -616,6 +635,7 @@ fn play_state(
     segments: Vec<SegmentFull>,
     progress: Progress,
     has_completion: bool,
+    cycle_completed: bool,
     can_seek: bool,
 ) -> PlayState {
     let mut position = progress.position_seconds;
@@ -660,6 +680,7 @@ fn play_state(
         segment_results: progress.segment_results,
         segments: segments_out,
         has_completion,
+        cycle_completed,
     }
 }
 
@@ -711,6 +732,7 @@ struct AnswerResponse {
 
 async fn answer_gate(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Path(id): Path<Uuid>,
     Json(body): Json<AnswerBody>,
 ) -> Result<Json<AnswerResponse>, ApiError> {
@@ -720,7 +742,8 @@ async fn answer_gate(
         .get_employee(&staff_id)
         .await?
         .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Unknown StaffID"))?;
-    let (_module, segments) = load_visible_module(&state, id, &employee, false).await?;
+    let admin = is_valid_admin(&state, &headers).await;
+    let (_module, segments) = load_visible_module(&state, id, &employee, admin).await?;
     let progress = state
         .db
         .get_progress(&staff_id, id)
@@ -851,7 +874,7 @@ async fn mark_module_watched(
         .get_employee(&staff_id)
         .await?
         .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Unknown StaffID"))?;
-    let admin = auth::is_admin(&headers, &state.session_secret);
+    let admin = is_valid_admin(&state, &headers).await;
     let (_module, segments) = load_visible_module(&state, id, &employee, admin).await?;
     if !segments.is_empty() {
         return Err(ApiError::bad("This module uses quiz checkpoints"));
@@ -923,6 +946,7 @@ fn chosen_indices_from(answers: &Value, question_id: Uuid) -> Vec<i32> {
 
 async fn review_module(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Path(id): Path<Uuid>,
     Query(query): Query<StaffQuery>,
 ) -> Result<Json<ReviewResponse>, ApiError> {
@@ -932,7 +956,8 @@ async fn review_module(
         .get_employee(&staff_id)
         .await?
         .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Unknown StaffID"))?;
-    let (module, segments) = load_visible_module(&state, id, &employee, false).await?;
+    let admin = is_valid_admin(&state, &headers).await;
+    let (module, segments) = load_visible_module(&state, id, &employee, admin).await?;
     let progress = state
         .db
         .get_progress(&staff_id, id)
@@ -946,6 +971,16 @@ async fn review_module(
             } else {
                 "Finish every gate before sign-off"
             },
+        ));
+    }
+    if state
+        .db
+        .has_completion_for_cycle(&staff_id, id, progress.cycle)
+        .await?
+    {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "This attempt has already been signed off. Start a refresher to complete it again.",
         ));
     }
     let ids: Vec<Uuid> = segments.iter().map(|segment| segment.id).collect();
@@ -1025,7 +1060,7 @@ async fn save_progress(
         .get_progress(&staff_id, body.module_id)
         .await?
         .ok_or_else(|| ApiError::bad("Start the module first"))?;
-    let admin = auth::is_admin(&headers, &state.session_secret);
+    let admin = is_valid_admin(&state, &headers).await;
     let (_module, segments) = load_visible_module(&state, body.module_id, &employee, admin).await?;
     let mut position = body.position_seconds;
     if !admin {
@@ -1135,6 +1170,7 @@ fn sanitize_certificate_title(title: &str, fallback_doc_id: &str) -> String {
 
 async fn complete_module(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Json(body): Json<CompletionBody>,
 ) -> Result<Json<CompletionResponse>, ApiError> {
     if !body.confirmed {
@@ -1146,7 +1182,8 @@ async fn complete_module(
         .get_employee(&staff_id)
         .await?
         .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Unknown StaffID"))?;
-    let (module, segments) = load_visible_module(&state, body.module_id, &employee, false).await?;
+    let admin = is_valid_admin(&state, &headers).await;
+    let (module, segments) = load_visible_module(&state, body.module_id, &employee, admin).await?;
     let progress = state
         .db
         .get_progress(&staff_id, module.id)
@@ -1160,6 +1197,16 @@ async fn complete_module(
             } else {
                 "Finish every gate before sign-off"
             },
+        ));
+    }
+    if state
+        .db
+        .has_completion_for_cycle(&staff_id, module.id, progress.cycle)
+        .await?
+    {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "This attempt has already been signed off. Start a refresher to complete it again.",
         ));
     }
     let signature = decode_payload(&body.signature_png_base64)?;
@@ -1176,17 +1223,28 @@ async fn complete_module(
     if pdf.len() > 12_000_000 {
         return Err(ApiError::bad("Certificate PDF is too large"));
     }
-    let record = state
+    let record = match state
         .db
         .insert_completion(&NewCompletion {
             staff_id: staff_id.clone(),
             module_id: module.id,
             doc_id: module.doc_id.clone(),
+            cycle: progress.cycle,
             segment_results: progress.segment_results.clone(),
             signature_png: signature,
             pdf: pdf.clone(),
         })
-        .await?;
+        .await
+    {
+        Ok(record) => record,
+        Err(err) if is_unique(&err) => {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                "This attempt has already been signed off. Start a refresher to complete it again.",
+            ));
+        }
+        Err(err) => return Err(err.into()),
+    };
 
     let mut swp_status = "skipped".to_string();
     let mut filehold_status = "skipped".to_string();
@@ -1288,12 +1346,33 @@ struct LoginBody {
 }
 
 async fn admin_login(State(state): State<AppState>, Json(body): Json<LoginBody>) -> Response {
-    if !admin_credentials_ok(body.username.trim(), &body.password) {
+    let username = body.username.trim();
+    if username.is_empty() || body.password.is_empty() {
         return ApiError::new(StatusCode::UNAUTHORIZED, "Wrong admin login").into_response();
     }
-    let token = auth::issue_token(&state.session_secret, 60 * 60 * 12);
+    let record = match state.db.get_admin_user_by_username(username).await {
+        Ok(Some(record)) => record,
+        Ok(None) => {
+            return ApiError::new(StatusCode::UNAUTHORIZED, "Wrong admin login").into_response();
+        }
+        Err(err) => return ApiError::from(err).into_response(),
+    };
+    if !record.user.active || !auth::verify_password(&body.password, &record.password_hash) {
+        return ApiError::new(StatusCode::UNAUTHORIZED, "Wrong admin login").into_response();
+    }
+    let token = auth::issue_token(&state.session_secret, record.user.id, 60 * 60 * 12);
     let cookie = auth::set_cookie_header(&token, 60 * 60 * 12);
-    ([(header::SET_COOKIE, cookie)], Json(json!({ "ok": true }))).into_response()
+    (
+        [(header::SET_COOKIE, cookie)],
+        Json(json!({
+            "ok": true,
+            "user": {
+                "id": record.user.id,
+                "username": record.user.username,
+            }
+        })),
+    )
+        .into_response()
 }
 
 async fn admin_logout() -> Response {
@@ -1304,22 +1383,207 @@ async fn admin_logout() -> Response {
         .into_response()
 }
 
-fn require_admin(headers: &HeaderMap, secret: &str) -> Result<(), ApiError> {
-    if auth::is_admin(headers, secret) {
-        Ok(())
-    } else {
-        Err(ApiError::new(
+async fn require_admin(state: &AppState, headers: &HeaderMap) -> Result<AdminUser, ApiError> {
+    let Some(user_id) = auth::admin_user_id(headers, &state.session_secret) else {
+        return Err(ApiError::new(
             StatusCode::UNAUTHORIZED,
             "Admin login required",
-        ))
+        ));
+    };
+    let Some(record) = state.db.get_admin_user_by_id(user_id).await? else {
+        return Err(ApiError::new(
+            StatusCode::UNAUTHORIZED,
+            "Admin login required",
+        ));
+    };
+    if !record.user.active {
+        return Err(ApiError::new(
+            StatusCode::UNAUTHORIZED,
+            "Admin login required",
+        ));
     }
+    Ok(record.user)
+}
+
+async fn is_valid_admin(state: &AppState, headers: &HeaderMap) -> bool {
+    require_admin(state, headers).await.is_ok()
 }
 
 async fn admin_me(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    require_admin(&headers, &state.session_secret)?;
+    let user = require_admin(&state, &headers).await?;
+    Ok(Json(json!({
+        "ok": true,
+        "id": user.id,
+        "username": user.username,
+    })))
+}
+
+fn clean_admin_username(raw: &str) -> Result<String, ApiError> {
+    let name = raw.trim();
+    if name.is_empty() {
+        return Err(ApiError::bad("Enter a username"));
+    }
+    if name.chars().count() > 64 {
+        return Err(ApiError::bad("Username must be 64 characters or fewer"));
+    }
+    if name.chars().any(|ch| ch.is_control()) {
+        return Err(ApiError::bad("Username has invalid characters"));
+    }
+    Ok(name.to_string())
+}
+
+fn clean_admin_password(raw: &str) -> Result<&str, ApiError> {
+    if raw.chars().count() < 6 {
+        return Err(ApiError::bad("Password must be at least 6 characters"));
+    }
+    if raw.chars().count() > 200 {
+        return Err(ApiError::bad("Password must be 200 characters or fewer"));
+    }
+    if raw.chars().any(|ch| ch.is_control()) {
+        return Err(ApiError::bad("Password has invalid characters"));
+    }
+    Ok(raw)
+}
+
+async fn admin_list_users(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<AdminUser>>, ApiError> {
+    require_admin(&state, &headers).await?;
+    Ok(Json(state.db.list_admin_users().await?))
+}
+
+#[derive(Deserialize)]
+struct CreateAdminUserBody {
+    username: String,
+    password: Option<String>,
+}
+
+async fn admin_create_user(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<CreateAdminUserBody>,
+) -> Result<Json<AdminUser>, ApiError> {
+    require_admin(&state, &headers).await?;
+    let username = clean_admin_username(&body.username)?;
+    let password = match body.password.as_deref() {
+        Some(raw) if !raw.is_empty() => clean_admin_password(raw)?,
+        _ => auth::DEFAULT_ADMIN_PASSWORD,
+    };
+    let hash = auth::hash_password(password);
+    match state.db.create_admin_user(&username, &hash).await {
+        Ok(user) => Ok(Json(user)),
+        Err(err) if is_unique(&err) => Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "An operator with that username already exists",
+        )),
+        Err(err) => Err(err.into()),
+    }
+}
+
+#[derive(Deserialize)]
+struct UpdateAdminUserBody {
+    username: Option<String>,
+    active: Option<bool>,
+    password: Option<String>,
+}
+
+async fn admin_update_user(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(body): Json<UpdateAdminUserBody>,
+) -> Result<Json<AdminUser>, ApiError> {
+    let current = require_admin(&state, &headers).await?;
+    let existing = state
+        .db
+        .get_admin_user_by_id(id)
+        .await?
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Admin user not found"))?;
+    let username = match body.username.as_deref() {
+        Some(raw) => clean_admin_username(raw)?,
+        None => existing.user.username.clone(),
+    };
+    let active = body.active.unwrap_or(existing.user.active);
+    if current.id == id && !active {
+        return Err(ApiError::bad("You cannot disable your own account"));
+    }
+    let password_hash = match body.password.as_deref() {
+        Some(raw) if !raw.is_empty() => Some(auth::hash_password(clean_admin_password(raw)?)),
+        _ => None,
+    };
+    match state
+        .db
+        .update_admin_user(id, &username, active, password_hash.as_deref())
+        .await
+    {
+        Ok(Some(user)) => Ok(Json(user)),
+        Ok(None) => Err(ApiError::new(StatusCode::NOT_FOUND, "Admin user not found")),
+        Err(err) if is_unique(&err) => Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "An operator with that username already exists",
+        )),
+        Err(err) => Err(err.into()),
+    }
+}
+
+async fn admin_reset_user_password(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Result<Json<Value>, ApiError> {
+    require_admin(&state, &headers).await?;
+    let hash = auth::hash_password(auth::DEFAULT_ADMIN_PASSWORD);
+    if !state.db.set_admin_password(id, &hash).await? {
+        return Err(ApiError::new(StatusCode::NOT_FOUND, "Admin user not found"));
+    }
+    Ok(Json(json!({
+        "ok": true,
+        "default_password": auth::DEFAULT_ADMIN_PASSWORD,
+    })))
+}
+
+async fn admin_delete_user(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Result<Json<Value>, ApiError> {
+    let current = require_admin(&state, &headers).await?;
+    if current.id == id {
+        return Err(ApiError::bad("You cannot delete your own account"));
+    }
+    if !state.db.delete_admin_user(id).await? {
+        return Err(ApiError::new(StatusCode::NOT_FOUND, "Admin user not found"));
+    }
+    Ok(Json(json!({ "ok": true })))
+}
+
+#[derive(Deserialize)]
+struct ChangeOwnPasswordBody {
+    current_password: String,
+    new_password: String,
+}
+
+async fn admin_change_own_password(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<ChangeOwnPasswordBody>,
+) -> Result<Json<Value>, ApiError> {
+    let current = require_admin(&state, &headers).await?;
+    let record = state
+        .db
+        .get_admin_user_by_id(current.id)
+        .await?
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Admin user not found"))?;
+    if !auth::verify_password(&body.current_password, &record.password_hash) {
+        return Err(ApiError::bad("Current password is incorrect"));
+    }
+    let new_password = clean_admin_password(&body.new_password)?;
+    let hash = auth::hash_password(new_password);
+    state.db.set_admin_password(current.id, &hash).await?;
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -1327,7 +1591,7 @@ async fn list_exceptions(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Json<Vec<ExceptionRow>>, ApiError> {
-    require_admin(&headers, &state.session_secret)?;
+    require_admin(&state, &headers).await?;
     Ok(Json(state.db.list_exceptions().await?))
 }
 
@@ -1343,7 +1607,7 @@ async fn admin_completions(
     headers: HeaderMap,
     Query(query): Query<AdminCompletionsQuery>,
 ) -> Result<Json<Vec<AdminCompletionRow>>, ApiError> {
-    require_admin(&headers, &state.session_secret)?;
+    require_admin(&state, &headers).await?;
     let rows = state
         .db
         .admin_list_completions(
@@ -1374,7 +1638,7 @@ async fn admin_completion_pdf(
     headers: HeaderMap,
     Path(id): Path<Uuid>,
 ) -> Result<Response, ApiError> {
-    require_admin(&headers, &state.session_secret)?;
+    require_admin(&state, &headers).await?;
     let completion = state
         .db
         .get_completion(id)
@@ -1421,7 +1685,7 @@ async fn admin_reupload_filehold(
     headers: HeaderMap,
     Path(id): Path<Uuid>,
 ) -> Result<Json<Value>, ApiError> {
-    require_admin(&headers, &state.session_secret)?;
+    require_admin(&state, &headers).await?;
     let completion = state
         .db
         .get_completion(id)
@@ -1478,7 +1742,7 @@ async fn retry_exception(
     headers: HeaderMap,
     Path(id): Path<Uuid>,
 ) -> Result<Json<Value>, ApiError> {
-    require_admin(&headers, &state.session_secret)?;
+    require_admin(&state, &headers).await?;
     let exception = state
         .db
         .get_exception(id)
@@ -1596,7 +1860,7 @@ async fn admin_modules(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Json<Vec<Module>>, ApiError> {
-    require_admin(&headers, &state.session_secret)?;
+    require_admin(&state, &headers).await?;
     Ok(Json(state.db.admin_list_modules().await?))
 }
 
@@ -1636,7 +1900,7 @@ async fn admin_module(
     headers: HeaderMap,
     Path(id): Path<Uuid>,
 ) -> Result<Json<AdminModuleDetail>, ApiError> {
-    require_admin(&headers, &state.session_secret)?;
+    require_admin(&state, &headers).await?;
     let (module, segments) = state
         .db
         .module_detail(id)
@@ -1881,7 +2145,7 @@ async fn admin_work_areas(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Json<Vec<String>>, ApiError> {
-    require_admin(&headers, &state.session_secret)?;
+    require_admin(&state, &headers).await?;
     Ok(Json(state.db.list_work_areas().await?))
 }
 
@@ -1895,7 +2159,7 @@ async fn add_work_area(
     headers: HeaderMap,
     Json(body): Json<WorkAreaBody>,
 ) -> Result<Json<Value>, ApiError> {
-    require_admin(&headers, &state.session_secret)?;
+    require_admin(&state, &headers).await?;
     let name = body.name.trim();
     if name.is_empty() {
         return Err(ApiError::bad("Work area name is required"));
@@ -1920,7 +2184,7 @@ async fn delete_work_area(
     headers: HeaderMap,
     Query(query): Query<WorkAreaQuery>,
 ) -> Result<Json<Value>, ApiError> {
-    require_admin(&headers, &state.session_secret)?;
+    require_admin(&state, &headers).await?;
     let name = query.name.trim();
     if name.is_empty() {
         return Err(ApiError::bad("Work area name is required"));
@@ -1945,7 +2209,7 @@ async fn save_module(
     headers: HeaderMap,
     Json(body): Json<ModuleBody>,
 ) -> Result<Json<Value>, ApiError> {
-    require_admin(&headers, &state.session_secret)?;
+    require_admin(&state, &headers).await?;
     let mut draft = draft_from(body)?;
     if !draft.staff_ids.is_empty() {
         let mut canonical = Vec::with_capacity(draft.staff_ids.len());
@@ -1986,7 +2250,7 @@ async fn set_module_visible(
     Path(id): Path<Uuid>,
     Json(body): Json<VisibleBody>,
 ) -> Result<Json<Value>, ApiError> {
-    require_admin(&headers, &state.session_secret)?;
+    require_admin(&state, &headers).await?;
     if !state.db.set_visible(id, body.visible).await? {
         return Err(ApiError::new(StatusCode::NOT_FOUND, "Module not found"));
     }
@@ -2003,7 +2267,7 @@ async fn set_maintenance(
     headers: HeaderMap,
     Json(body): Json<MaintenanceBody>,
 ) -> Result<Json<Value>, ApiError> {
-    require_admin(&headers, &state.session_secret)?;
+    require_admin(&state, &headers).await?;
     state
         .db
         .set_setting("maintenance_mode", if body.enabled { "1" } else { "0" })
@@ -2023,7 +2287,7 @@ async fn admin_update(
     headers: HeaderMap,
     Json(body): Json<UpdateBody>,
 ) -> Result<Json<UpdateReport>, ApiError> {
-    require_admin(&headers, &state.session_secret)?;
+    require_admin(&state, &headers).await?;
     if !maintenance_on(&state).await? {
         return Err(ApiError::bad(
             "Maintenance mode must be active before running an update.",
@@ -2040,7 +2304,7 @@ async fn get_settings(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    require_admin(&headers, &state.session_secret)?;
+    require_admin(&state, &headers).await?;
     Ok(Json(public_settings(&state).await?))
 }
 
@@ -2061,7 +2325,7 @@ async fn put_settings(
     headers: HeaderMap,
     Json(body): Json<SettingsBody>,
 ) -> Result<Json<Value>, ApiError> {
-    require_admin(&headers, &state.session_secret)?;
+    require_admin(&state, &headers).await?;
     let touches_staff = body.staff_api_base.is_some()
         || body.staff_api_endpoint.is_some()
         || body.staff_api_key.is_some();
@@ -2241,7 +2505,7 @@ async fn admin_videos(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Json<video::VideoListing>, ApiError> {
-    require_admin(&headers, &state.session_secret)?;
+    require_admin(&state, &headers).await?;
     let base = state
         .video_base
         .read()
