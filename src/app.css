@@ -65,6 +65,12 @@
 	--color-pending-border: #CBD5E1;
 
 	--ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+	--ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+	--ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+
+	--duration-fast: 150ms;
+	--duration-base: 200ms;
+	--duration-overlay: 240ms;
 }
 
 :focus-visible {
@@ -94,7 +100,7 @@ body {
 		font-weight: 600;
 		cursor: pointer;
 		transition-property: background-color, border-color, color, transform, opacity, box-shadow;
-		transition-duration: 160ms;
+		transition-duration: var(--duration-fast);
 		transition-timing-function: var(--ease-out);
 	}
 
@@ -145,7 +151,7 @@ body {
 		color: var(--color-ink);
 		padding: 0.5rem 0.75rem;
 		transition-property: border-color, box-shadow, background-color;
-		transition-duration: 150ms;
+		transition-duration: var(--duration-fast);
 		transition-timing-function: var(--ease-out);
 	}
 
@@ -173,7 +179,7 @@ body {
 		border-radius: 8px;
 		box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05);
 		transition-property: transform, box-shadow, border-color, background-color;
-		transition-duration: 140ms, 160ms, 160ms, 160ms;
+		transition-duration: var(--duration-fast);
 		transition-timing-function: var(--ease-out), ease, ease, ease;
 	}
 
@@ -183,19 +189,22 @@ body {
 
 	.module-card-media-inner {
 		transform: scale(1);
-		transition: transform 200ms var(--ease-out);
+		transition: transform var(--duration-base) var(--ease-out);
 	}
 
 	.module-card-title {
-		transition: color 160ms ease;
+		transition: color var(--duration-fast) ease;
 	}
 
 	.module-card-arrow {
-		transition: transform 200ms var(--ease-out);
+		transition: transform var(--duration-base) var(--ease-out);
 	}
 
 	.module-card-chip {
-		transition: background-color 160ms ease, border-color 160ms ease, color 160ms ease;
+		transition:
+			background-color var(--duration-fast) ease,
+			border-color var(--duration-fast) ease,
+			color var(--duration-fast) ease;
 	}
 
 	.skeleton {
@@ -292,22 +301,48 @@ body {
 }
 
 @media (prefers-reduced-motion: reduce) {
-	*,
-	*::before,
-	*::after {
-		animation-duration: 0.01ms !important;
-		animation-iteration-count: 1 !important;
-		transition-duration: 0.01ms !important;
+	.btn {
+		transition-property: background-color, border-color, color, opacity, box-shadow;
+		transition-duration: var(--duration-fast);
+		transition-timing-function: ease;
 	}
 
 	.btn:active:not(:disabled) {
 		transform: none;
 	}
 
+	.field-input {
+		transition-duration: var(--duration-fast);
+		transition-timing-function: ease;
+	}
+
+	.module-card {
+		transition-property: box-shadow, border-color, background-color;
+		transition-duration: var(--duration-fast);
+		transition-timing-function: ease;
+	}
+
 	.module-card:active,
+	.module-card-media-inner,
 	.module-card:hover .module-card-media-inner,
+	.module-card-arrow,
 	.module-card:hover .module-card-arrow {
 		transform: none;
+		transition: none;
+	}
+
+	.module-card-title,
+	.module-card-chip {
+		transition-duration: var(--duration-fast);
+		transition-timing-function: ease;
+	}
+
+	.skeleton {
+		animation-duration: 2.5s;
+	}
+
+	.animate-spin {
+		animation-duration: 1.5s;
 	}
 }
 

@@ -681,10 +681,11 @@
 				</div>
 			{/if}
 		</div>
-		<div class="h-[3px] w-full bg-border-subtle">
+		<div class="h-[3px] w-full overflow-hidden bg-border-subtle">
 			<div
-				class={`h-full transition-[width] duration-200 ${gatesDone ? "bg-compliant" : "bg-navy"}`}
-				style={`width: ${progressPct}%`}
+				data-continuous={totalCheckpoints === 0 ? "true" : "false"}
+				class={`header-progress-fill h-full w-full ${gatesDone ? "bg-compliant" : "bg-navy"}`}
+				style={`transform: scaleX(${Math.max(0, Math.min(1, progressPct / 100))})`}
 			></div>
 		</div>
 	</header>
@@ -813,16 +814,18 @@
 					</span>
 					<div class="relative flex h-7 flex-1 items-center">
 						<div class="pointer-events-none absolute inset-x-0 h-1.5 overflow-visible rounded-full bg-border-subtle">
-							{#if !play.can_seek && duration > 0}
+							<div class="absolute inset-0 overflow-hidden rounded-full">
+								{#if !play.can_seek && duration > 0}
+									<div
+										class="absolute inset-0 origin-left bg-navy/20"
+										style={`transform: scaleX(${Math.max(0, Math.min(1, maxWatched / duration))})`}
+									></div>
+								{/if}
 								<div
-									class="absolute inset-y-0 left-0 rounded-full bg-navy/20"
-									style={`width: ${Math.min(100, (maxWatched / duration) * 100)}%`}
+									class="absolute inset-0 origin-left bg-navy"
+									style={`transform: scaleX(${duration > 0 ? Math.max(0, Math.min(1, current / duration)) : 0})`}
 								></div>
-							{/if}
-							<div
-								class="absolute inset-y-0 left-0 rounded-full bg-navy"
-								style={`width: ${duration > 0 ? Math.min(100, (current / duration) * 100) : 0}%`}
-							></div>
+							</div>
 							{#if duration > 0}
 								{#each play.segments as segment (segment.id)}
 									{@const segResult = play.segment_results[String(segment.position)]}
@@ -1046,7 +1049,7 @@
 													}`}
 												>
 													<Check
-														class={`h-3.5 w-3.5 text-white transition-[opacity,transform] duration-150 ease-[var(--ease-out)] ${
+														class={`quiz-check-icon h-3.5 w-3.5 text-white transition-[opacity,transform] duration-150 ease-[var(--ease-out)] ${
 															selected ? "scale-100 opacity-100" : "scale-90 opacity-0"
 														}`}
 														strokeWidth={2.5}
@@ -1060,7 +1063,7 @@
 													}`}
 												>
 													<span
-														class={`h-2.5 w-2.5 rounded-full bg-navy transition-[opacity,transform] duration-150 ease-[var(--ease-out)] ${
+														class={`quiz-radio-dot h-2.5 w-2.5 rounded-full bg-navy transition-[opacity,transform] duration-150 ease-[var(--ease-out)] ${
 															selected ? "scale-100 opacity-100" : "scale-95 opacity-0"
 														}`}
 													></span>
@@ -1187,12 +1190,12 @@
 <style>
 	.video-frame {
 		transform: scale(1);
-		transition: transform 200ms var(--ease-out);
+		transition: transform var(--duration-base) var(--ease-out);
 	}
 
 	.video-frame[data-receded="true"] {
 		transform: scale(0.988);
-		transition: transform 240ms var(--ease-out);
+		transition: transform var(--duration-overlay) var(--ease-out);
 	}
 
 	.stage-scrim {
@@ -1236,7 +1239,7 @@
 			opacity 160ms var(--ease-out),
 			transform 160ms var(--ease-out),
 			filter 160ms var(--ease-out),
-			border-color 150ms var(--ease-out);
+			border-color var(--duration-fast) var(--ease-out);
 	}
 
 	.stage-panel[data-open="true"] .stage-panel-card {
@@ -1244,10 +1247,10 @@
 		transform: translateY(0) scale(1);
 		filter: blur(0px);
 		transition:
-			opacity 240ms var(--ease-out) 35ms,
-			transform 240ms var(--ease-out) 35ms,
-			filter 240ms var(--ease-out) 35ms,
-			border-color 150ms var(--ease-out);
+			opacity var(--duration-overlay) var(--ease-out) 35ms,
+			transform var(--duration-overlay) var(--ease-out) 35ms,
+			filter var(--duration-overlay) var(--ease-out) 35ms,
+			border-color var(--duration-fast) var(--ease-out);
 	}
 
 	.stage-notice {
@@ -1256,9 +1259,9 @@
 		pointer-events: none;
 		transform: translateY(-6px) scale(0.97);
 		transition:
-			opacity 150ms var(--ease-out),
-			transform 150ms var(--ease-out),
-			visibility 0ms linear 150ms;
+			opacity var(--duration-fast) var(--ease-out),
+			transform var(--duration-fast) var(--ease-out),
+			visibility 0ms linear var(--duration-fast);
 	}
 
 	.stage-notice[data-open="true"] {
@@ -1267,8 +1270,8 @@
 		pointer-events: auto;
 		transform: translateY(0) scale(1);
 		transition:
-			opacity 200ms var(--ease-out),
-			transform 200ms var(--ease-out),
+			opacity var(--duration-base) var(--ease-out),
+			transform var(--duration-base) var(--ease-out),
 			visibility 0ms linear 0ms;
 	}
 
@@ -1285,17 +1288,30 @@
 		}
 	}
 
+	.header-progress-fill {
+		transform-origin: left center;
+		transition:
+			transform var(--duration-base) var(--ease-out),
+			background-color var(--duration-base) ease;
+	}
+
+	.header-progress-fill[data-continuous="true"] {
+		transition:
+			transform 120ms linear,
+			background-color var(--duration-base) ease;
+	}
+
 	.step-dot {
 		transition:
-			background-color 200ms var(--ease-out),
-			border-color 200ms var(--ease-out),
-			transform 200ms var(--ease-out);
+			background-color var(--duration-base) var(--ease-out),
+			border-color var(--duration-base) var(--ease-out),
+			transform var(--duration-base) var(--ease-out);
 	}
 
 	.step-dot-core {
 		transition:
-			opacity 200ms var(--ease-out),
-			transform 200ms var(--ease-out);
+			opacity var(--duration-base) var(--ease-out),
+			transform var(--duration-base) var(--ease-out);
 	}
 
 	@media (hover: hover) and (pointer: fine) {
@@ -1314,43 +1330,43 @@
 		.stage-scrim {
 			transition:
 				opacity 150ms ease,
-				visibility 0ms linear 150ms !important;
+				visibility 0ms linear 150ms;
 		}
 
 		.stage-scrim[data-open="true"] {
 			transition:
 				opacity 150ms ease,
-				visibility 0ms linear 0ms !important;
+				visibility 0ms linear 0ms;
 		}
 
 		.stage-panel {
-			transition: visibility 0ms linear 150ms !important;
+			transition: visibility 0ms linear 150ms;
 		}
 
 		.stage-panel[data-open="true"] {
-			transition: visibility 0ms linear 0ms !important;
+			transition: visibility 0ms linear 0ms;
 		}
 
 		.stage-panel-card,
 		.stage-panel[data-open="true"] .stage-panel-card {
-			transform: none !important;
-			filter: none !important;
-			transition: opacity 150ms ease !important;
-			transition-delay: 0ms !important;
+			transform: none;
+			filter: none;
+			transition: opacity 150ms ease;
+			transition-delay: 0ms;
 		}
 
 		.stage-notice {
-			transform: none !important;
+			transform: none;
 			transition:
 				opacity 150ms ease,
-				visibility 0ms linear 150ms !important;
+				visibility 0ms linear 150ms;
 		}
 
 		.stage-notice[data-open="true"] {
-			transform: none !important;
+			transform: none;
 			transition:
 				opacity 150ms ease,
-				visibility 0ms linear 0ms !important;
+				visibility 0ms linear 0ms;
 		}
 
 		@starting-style {
@@ -1360,20 +1376,35 @@
 			}
 		}
 
+		.header-progress-fill,
+		.header-progress-fill[data-continuous="true"] {
+			transition: background-color 150ms ease;
+		}
+
 		.step-dot {
-			transform: none !important;
+			transform: none;
+			scale: none;
 			transition:
 				background-color 150ms ease,
-				border-color 150ms ease !important;
+				border-color 150ms ease;
 		}
 
 		.step-dot-core {
-			transform: none !important;
-			transition: opacity 150ms ease !important;
+			transform: none;
+			scale: none;
+			transition: opacity 150ms ease;
+		}
+
+		.quiz-check-icon,
+		.quiz-radio-dot {
+			transform: none;
+			scale: none;
+			transition: opacity 150ms ease;
 		}
 
 		.quiz-choice:active {
 			transform: none;
+			scale: none;
 		}
 	}
 </style>
