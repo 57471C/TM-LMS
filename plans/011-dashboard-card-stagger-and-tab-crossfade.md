@@ -1,6 +1,6 @@
 # 011 — Add capped non-blocking card stagger and tab view crossfade on dashboard
 
-- **Status**: TODO
+- **Status**: DONE
 - **Commit**: 33bd813
 - **Severity**: LOW
 - **Category**: Cohesion & tokens / Missed opportunities

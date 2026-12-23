@@ -1,6 +1,6 @@
 # 012 — Smooth StaffID sign-in to learner dashboard handoff
 
-- **Status**: TODO
+- **Status**: DONE
 - **Commit**: 33bd813
 - **Severity**: LOW
 - **Category**: Missed opportunities

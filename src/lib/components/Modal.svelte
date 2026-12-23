@@ -23,6 +23,30 @@
 	}: Props = $props();
 
 	let panelEl = $state<HTMLDivElement | null>(null);
+	let mounted = $state(false);
+	let unmountTimer: ReturnType<typeof setTimeout> | null = null;
+
+	$effect(() => {
+		if (open) {
+			if (unmountTimer) {
+				clearTimeout(unmountTimer);
+				unmountTimer = null;
+			}
+			mounted = true;
+			return;
+		}
+		if (!mounted) return;
+		unmountTimer = setTimeout(() => {
+			unmountTimer = null;
+			mounted = false;
+		}, 160);
+		return () => {
+			if (unmountTimer) {
+				clearTimeout(unmountTimer);
+				unmountTimer = null;
+			}
+		};
+	});
 
 	function onKeydown(event: KeyboardEvent) {
 		if (!open) return;
@@ -44,9 +68,11 @@
 
 <svelte:window onkeydown={onKeydown} />
 
-{#if open}
+{#if mounted}
 	<div
-		class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-2.5 sm:p-4 backdrop-blur-[2px]"
+		data-open={open ? "true" : "false"}
+		inert={!open}
+		class="modal-backdrop fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-2.5 sm:p-4 backdrop-blur-[2px]"
 		role="dialog"
 		aria-modal="true"
 		aria-labelledby="tm-modal-title"
@@ -62,8 +88,7 @@
 		<div
 			bind:this={panelEl}
 			tabindex="-1"
-			class={`relative z-10 flex w-full ${maxWidth} max-h-[94vh] flex-col overflow-hidden rounded-xl border border-border bg-surface shadow-[0_25px_50px_-12px_rgba(2,22,61,0.25)] outline-none`}
-			style="animation: tm-modal-in 200ms var(--ease-out) forwards; transform-origin: center;"
+			class={`modal-panel relative z-10 flex w-full ${maxWidth} max-h-[94vh] flex-col overflow-hidden rounded-xl border border-border bg-surface shadow-[0_25px_50px_-12px_rgba(2,22,61,0.25)] outline-none`}
 		>
 			<header class="flex items-center justify-between gap-4 bg-navy px-5 py-3.5 text-white">
 				<h2
@@ -96,14 +121,62 @@
 {/if}
 
 <style>
-	@keyframes tm-modal-in {
-		from {
+	.modal-backdrop {
+		opacity: 0;
+		transition: opacity var(--duration-fast) var(--ease-out);
+	}
+
+	.modal-backdrop[data-open="true"] {
+		opacity: 1;
+		transition: opacity 180ms var(--ease-out);
+	}
+
+	.modal-panel {
+		opacity: 0;
+		transform: scale(0.95);
+		transform-origin: center;
+		transition:
+			opacity var(--duration-fast) var(--ease-out),
+			transform var(--duration-fast) var(--ease-out);
+	}
+
+	.modal-backdrop[data-open="true"] .modal-panel {
+		opacity: 1;
+		transform: scale(1);
+		transition:
+			opacity var(--duration-base) var(--ease-out),
+			transform var(--duration-base) var(--ease-out);
+	}
+
+	@starting-style {
+		.modal-backdrop[data-open="true"] {
+			opacity: 0;
+		}
+
+		.modal-backdrop[data-open="true"] .modal-panel {
 			opacity: 0;
 			transform: scale(0.95);
 		}
-		to {
-			opacity: 1;
-			transform: scale(1);
+	}
+
+	@media (prefers-reduced-motion: reduce) {
+		.modal-backdrop,
+		.modal-backdrop[data-open="true"] {
+			transition: opacity 150ms ease;
+		}
+
+		.modal-panel,
+		.modal-backdrop[data-open="true"] .modal-panel {
+			transform: none;
+			transition: opacity 150ms ease;
+		}
+
+		@starting-style {
+			.modal-backdrop[data-open="true"],
+			.modal-backdrop[data-open="true"] .modal-panel {
+				opacity: 0;
+				transform: none;
+			}
 		}
 	}
 </style>

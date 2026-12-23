@@ -1,6 +1,6 @@
 # 008 — Replace `@keyframes` modal animation with interruptible enter/exit transitions
 
-- **Status**: TODO
+- **Status**: DONE
 - **Commit**: 33bd813
 - **Severity**: MEDIUM
 - **Category**: Interruptibility & Accessibility

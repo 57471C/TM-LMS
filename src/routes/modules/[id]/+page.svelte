@@ -1023,7 +1023,7 @@
 									{#each question.choices as choice, index}
 										{@const selected = chosen.includes(index)}
 										<label
-											class={`quiz-choice flex min-h-[52px] min-w-0 cursor-pointer items-start gap-3.5 rounded-lg border-2 px-4 py-3 transition-[background-color,border-color,transform] duration-150 ease-[var(--ease-out)] active:scale-[0.99] focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-navy ${
+											class={`quiz-choice flex min-h-[52px] min-w-0 cursor-pointer items-start gap-3.5 rounded-lg border-2 px-4 py-3 transition-[background-color,border-color,transform,scale] duration-150 ease-[var(--ease-out)] active:scale-[0.98] focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-navy ${
 												selected
 													? "quiz-choice-selected border-navy bg-navy-tint text-navy"
 													: "border-border bg-surface text-ink"

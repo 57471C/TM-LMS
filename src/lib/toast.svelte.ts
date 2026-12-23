@@ -5,12 +5,14 @@ export type ToastItem = {
 	title: string;
 	subtitle?: string;
 	tone: ToastTone;
+	closing?: boolean;
 };
 
 class ToastStore {
 	items = $state<ToastItem[]>([]);
 	private nextId = 1;
 	private timers = new Map<number, ReturnType<typeof setTimeout>>();
+	private exitTimers = new Map<number, ReturnType<typeof setTimeout>>();
 
 	push(input: { title: string; subtitle?: string; tone?: ToastTone }) {
 		const id = this.nextId++;
@@ -30,7 +32,21 @@ class ToastStore {
 			clearTimeout(timer);
 			this.timers.delete(id);
 		}
-		this.items = this.items.filter((item) => item.id !== id);
+		const target = this.items.find((item) => item.id === id);
+		if (!target || target.closing) return;
+		this.items = this.items.map((item) =>
+			item.id === id ? { ...item, closing: true } : item,
+		);
+		const exitMs =
+			typeof window !== "undefined" &&
+			window.matchMedia("(prefers-reduced-motion: reduce)").matches
+				? 160
+				: 200;
+		const exitTimer = setTimeout(() => {
+			this.exitTimers.delete(id);
+			this.items = this.items.filter((item) => item.id !== id);
+		}, exitMs);
+		this.exitTimers.set(id, exitTimer);
 	}
 
 	pause(id: number) {
@@ -42,7 +58,10 @@ class ToastStore {
 	}
 
 	resume(id: number) {
-		if (!this.timers.has(id) && this.items.some((item) => item.id === id)) {
+		if (
+			!this.timers.has(id) &&
+			this.items.some((item) => item.id === id && !item.closing)
+		) {
 			this.schedule(id, 2200);
 		}
 	}

@@ -1,6 +1,6 @@
 # 009 — Align easing and tactile press feedback on tabs, quiz choices, and sign-off checkbox card
 
-- **Status**: TODO
+- **Status**: DONE
 - **Commit**: 33bd813
 - **Severity**: MEDIUM
 - **Category**: Easing & Physicality

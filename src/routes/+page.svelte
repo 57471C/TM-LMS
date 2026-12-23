@@ -57,6 +57,7 @@
 
 	let staffId = $state("");
 	let staff = $state<StaffSession | null>(null);
+	let justSignedIn = $state(false);
 	let data = $state<ModuleList | null>(null);
 	let activeTab = $state<StatusTab>("action");
 	let pageIndex = $state(0);
@@ -296,6 +297,7 @@
 		const onStaffChange = () => {
 			if (!loadStaff()) {
 				request += 1;
+				justSignedIn = false;
 				staff = null;
 				data = null;
 				activeTab = "action";
@@ -330,12 +332,14 @@
 				name: result.name,
 				work_area: result.work_area,
 			};
+			justSignedIn = true;
 			staff = session;
 			activeTab = "action";
 			pageIndex = 0;
 			saveStaff(session);
 			await loadModules(session.staff_id);
 		} catch (err) {
+			justSignedIn = false;
 			staff = null;
 			data = null;
 			error = err instanceof Error ? err.message : "Could not validate that StaffID";
@@ -346,7 +350,7 @@
 </script>
 
 {#if staff}
-	<div class="space-y-5">
+	<div class={`space-y-5 ${justSignedIn ? "dashboard-handoff" : ""}`}>
 		<!-- Compact Worker Welcome & Summary Strip -->
 		<section class="card-surface border-t-[3px] border-t-navy p-5 sm:p-6 shadow-[0_1px_2px_rgba(15,23,42,0.05)]">
 			<div class="flex flex-wrap items-start justify-between gap-3">
@@ -429,7 +433,7 @@
 					role="tab"
 					aria-selected={activeTab === "action"}
 					onclick={() => selectTab("action")}
-					class={`inline-flex h-[40px] items-center gap-2 rounded-[7px] border px-3.5 text-[13px] font-semibold transition-colors ${
+					class={`status-tab inline-flex h-[40px] items-center gap-2 rounded-[7px] border px-3.5 text-[13px] font-semibold transition-[background-color,border-color,color,transform,scale] duration-150 ease-[var(--ease-out)] active:scale-[0.97] ${
 						activeTab === "action"
 							? "border-navy-tint-border bg-surface text-navy shadow-[0_1px_2px_rgba(15,23,42,0.05)]"
 							: "border-transparent text-ink-secondary hover:bg-surface/60 hover:text-ink"
@@ -454,7 +458,7 @@
 					role="tab"
 					aria-selected={activeTab === "current"}
 					onclick={() => selectTab("current")}
-					class={`inline-flex h-[40px] items-center gap-2 rounded-[7px] border px-3.5 text-[13px] font-semibold transition-colors ${
+					class={`status-tab inline-flex h-[40px] items-center gap-2 rounded-[7px] border px-3.5 text-[13px] font-semibold transition-[background-color,border-color,color,transform,scale] duration-150 ease-[var(--ease-out)] active:scale-[0.97] ${
 						activeTab === "current"
 							? "border-navy-tint-border bg-surface text-navy shadow-[0_1px_2px_rgba(15,23,42,0.05)]"
 							: "border-transparent text-ink-secondary hover:bg-surface/60 hover:text-ink"
@@ -477,7 +481,7 @@
 					role="tab"
 					aria-selected={activeTab === "all"}
 					onclick={() => selectTab("all")}
-					class={`inline-flex h-[40px] items-center gap-2 rounded-[7px] border px-3.5 text-[13px] font-semibold transition-colors ${
+					class={`status-tab inline-flex h-[40px] items-center gap-2 rounded-[7px] border px-3.5 text-[13px] font-semibold transition-[background-color,border-color,color,transform,scale] duration-150 ease-[var(--ease-out)] active:scale-[0.97] ${
 						activeTab === "all"
 							? "border-navy-tint-border bg-surface text-navy shadow-[0_1px_2px_rgba(15,23,42,0.05)]"
 							: "border-transparent text-ink-secondary hover:bg-surface/60 hover:text-ink"
@@ -541,150 +545,159 @@
 					</div>
 				{/each}
 			</div>
-		{:else if activeTab === "action" && actionModules.length === 0 && classifiedModules.length > 0}
-			<div class="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-compliant-border bg-compliant-bg px-6 py-7">
-				<div class="flex max-w-xl items-start gap-3.5">
-					<div class="flex h-11 w-11 shrink-0 items-center justify-center rounded-full border border-compliant-border bg-surface text-compliant">
-						<CheckCircle2 class="h-6 w-6" strokeWidth={2} aria-hidden="true" />
-					</div>
-					<div>
-						<h2 class="font-display text-[18px] font-bold text-compliant">
-							All training is up to date
-						</h2>
-						<p class="mt-1 text-[14px] leading-[1.5] text-ink-secondary">
-							You have no overdue, due soon, or required modules right now. Your supervisor will be notified automatically when a renewal comes due.
-						</p>
-					</div>
-				</div>
-				<button
-					type="button"
-					onclick={() => selectTab("current")}
-					class="btn btn-secondary h-[44px] px-4 text-[14px]"
-				>
-					View Completed Modules
-				</button>
-			</div>
-		{:else if filteredEntries.length === 0}
-			<div class="card-surface flex flex-wrap items-center justify-between gap-4 p-6">
-				<div class="flex items-center gap-3">
-					<BookOpen class="h-6 w-6 shrink-0 text-ink-muted" strokeWidth={1.75} aria-hidden="true" />
-					<div>
-						<p class="text-[16px] font-semibold text-ink">
-							{activeTab === "current"
-								? "No completed modules yet"
-								: "No training modules assigned"}
-						</p>
-						<p class="text-[14px] text-ink-secondary">
-							{activeTab === "current"
-								? "Complete an assigned module to see it listed as current."
-								: "Check with your supervisor if you expected modules here."}
-						</p>
-					</div>
-				</div>
-				{#if activeTab !== "all" && classifiedModules.length > 0}
-					<button
-						type="button"
-						onclick={() => selectTab("all")}
-						class="btn btn-secondary h-[44px] px-4 text-[14px]"
-					>
-						Show All Modules
-					</button>
-				{/if}
-			</div>
 		{:else}
-			<ul class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-				{#each visibleEntries as entry (entry.item.id)}
-					{@const item = entry.item}
-					{@const state = entry.state}
-					{@const meta = cardMeta(state)}
-					{@const dates = cardDates(item, state)}
-					{@const pct = progressPercent(item, state)}
-					<li class="flex min-w-0">
-						<a
-							href={`/modules/${item.id}`}
-							data-state={state}
-							class={`module-card flex w-full min-w-0 flex-col justify-between p-2 text-left no-underline ${meta.borderClass}`}
-						>
-							<div>
-								<ModuleThumbnail progressPercent={pct} />
-
-								<div class="space-y-1.5 px-2 pt-3 pb-1">
-									<div class="flex flex-wrap items-center justify-between gap-2">
-										<span class={`inline-flex items-center gap-1.5 text-[12px] font-semibold leading-none ${meta.textClass}`}>
-											{#if state === "overdue"}
-												<XCircle class="h-[13px] w-[13px] shrink-0" strokeWidth={2} aria-hidden="true" />
-											{:else if state === "due-soon"}
-												<AlertTriangle class="h-[13px] w-[13px] shrink-0" strokeWidth={2} aria-hidden="true" />
-											{:else if state === "in-progress"}
-												<PlayCircle class="h-[13px] w-[13px] shrink-0" strokeWidth={2} aria-hidden="true" />
-											{:else if state === "current"}
-												<CheckCircle2 class="h-[13px] w-[13px] shrink-0" strokeWidth={2} aria-hidden="true" />
-											{:else}
-												<CircleDashed class="h-[13px] w-[13px] shrink-0" strokeWidth={2} aria-hidden="true" />
-											{/if}
-											<span>{meta.label}</span>
-										</span>
-										<span class="font-mono text-[11px] font-medium text-ink-muted tabular-nums [overflow-wrap:anywhere]">
-											Doc {item.doc_id}
-										</span>
-									</div>
-
-									<h2
-										dir="auto"
-										class="module-card-title font-display text-[16px] font-semibold leading-[1.35] tracking-[-0.01em] text-ink [overflow-wrap:anywhere]"
-									>
-										{learnerModuleTitle(item.title)}
+			{#key `${activeTab}:${pageIndex}`}
+				<div class="tab-panel space-y-4">
+					{#if activeTab === "action" && actionModules.length === 0 && classifiedModules.length > 0}
+						<div class="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-compliant-border bg-compliant-bg px-6 py-7">
+							<div class="flex max-w-xl items-start gap-3.5">
+								<div class="flex h-11 w-11 shrink-0 items-center justify-center rounded-full border border-compliant-border bg-surface text-compliant">
+									<CheckCircle2 class="h-6 w-6" strokeWidth={2} aria-hidden="true" />
+								</div>
+								<div>
+									<h2 class="font-display text-[18px] font-bold text-compliant">
+										All training is up to date
 									</h2>
+									<p class="mt-1 text-[14px] leading-[1.5] text-ink-secondary">
+										You have no overdue, due soon, or required modules right now. Your supervisor will be notified automatically when a renewal comes due.
+									</p>
 								</div>
 							</div>
-
-							<div class="flex items-end justify-between gap-3 px-2 pt-3 pb-1.5 tabular-nums">
-								<div class="min-w-0 text-[12px] leading-[1.35]">
-									<div class={dates.primaryClass}>{dates.primary}</div>
-									{#if dates.secondary}
-										<div class="mt-0.5 text-[11px] text-ink-muted">{dates.secondary}</div>
-									{/if}
+							<button
+								type="button"
+								onclick={() => selectTab("current")}
+								class="btn btn-secondary h-[44px] px-4 text-[14px]"
+							>
+								View Completed Modules
+							</button>
+						</div>
+					{:else if filteredEntries.length === 0}
+						<div class="card-surface flex flex-wrap items-center justify-between gap-4 p-6">
+							<div class="flex items-center gap-3">
+								<BookOpen class="h-6 w-6 shrink-0 text-ink-muted" strokeWidth={1.75} aria-hidden="true" />
+								<div>
+									<p class="text-[16px] font-semibold text-ink">
+										{activeTab === "current"
+											? "No completed modules yet"
+											: "No training modules assigned"}
+									</p>
+									<p class="text-[14px] text-ink-secondary">
+										{activeTab === "current"
+											? "Complete an assigned module to see it listed as current."
+											: "Check with your supervisor if you expected modules here."}
+									</p>
 								</div>
-
-								<span
-									class={`module-card-chip inline-flex shrink-0 items-center gap-1 rounded-[6px] border px-2.5 py-1.5 text-[12px] font-semibold leading-none whitespace-nowrap ${meta.chipClass}`}
+							</div>
+							{#if activeTab !== "all" && classifiedModules.length > 0}
+								<button
+									type="button"
+									onclick={() => selectTab("all")}
+									class="btn btn-secondary h-[44px] px-4 text-[14px]"
 								>
-									<span>{meta.cta}</span>
-									<ArrowRight class="module-card-arrow h-3 w-3 shrink-0" strokeWidth={2.1} aria-hidden="true" />
-								</span>
-							</div>
-						</a>
-					</li>
-				{/each}
-			</ul>
+									Show All Modules
+								</button>
+							{/if}
+						</div>
+					{:else}
+						<ul class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+							{#each visibleEntries as entry, index (entry.item.id)}
+								{@const item = entry.item}
+								{@const state = entry.state}
+								{@const meta = cardMeta(state)}
+								{@const dates = cardDates(item, state)}
+								{@const pct = progressPercent(item, state)}
+								<li
+									class="module-card-item flex min-w-0"
+									style={`--stagger-index: ${Math.min(index, 8)}`}
+								>
+									<a
+										href={`/modules/${item.id}`}
+										data-state={state}
+										class={`module-card flex w-full min-w-0 flex-col justify-between p-2 text-left no-underline ${meta.borderClass}`}
+									>
+										<div>
+											<ModuleThumbnail progressPercent={pct} />
 
-			{#if filteredEntries.length > PAGE_SIZE}
-				<div class="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border-subtle bg-surface px-4 py-3">
-					<p class="text-[13px] text-ink-secondary tabular-nums">
-						Showing {formatCount(pageIndex * PAGE_SIZE + 1)}–{formatCount(
-							Math.min((pageIndex + 1) * PAGE_SIZE, filteredEntries.length),
-						)} of {formatCount(filteredEntries.length)}
-					</p>
-					<div class="flex items-center gap-2">
-						<button
-							type="button"
-							onclick={() => (pageIndex = Math.max(0, pageIndex - 1))}
-							disabled={pageIndex === 0}
-							class="btn btn-secondary h-[44px] px-4 text-[14px]"
-						>
-							Previous
-						</button>
-						<button
-							type="button"
-							onclick={() => (pageIndex = Math.min(totalPages - 1, pageIndex + 1))}
-							disabled={pageIndex >= totalPages - 1}
-							class="btn btn-secondary h-[44px] px-4 text-[14px]"
-						>
-							Next
-						</button>
-					</div>
+											<div class="space-y-1.5 px-2 pt-3 pb-1">
+												<div class="flex flex-wrap items-center justify-between gap-2">
+													<span class={`inline-flex items-center gap-1.5 text-[12px] font-semibold leading-none ${meta.textClass}`}>
+														{#if state === "overdue"}
+															<XCircle class="h-[13px] w-[13px] shrink-0" strokeWidth={2} aria-hidden="true" />
+														{:else if state === "due-soon"}
+															<AlertTriangle class="h-[13px] w-[13px] shrink-0" strokeWidth={2} aria-hidden="true" />
+														{:else if state === "in-progress"}
+															<PlayCircle class="h-[13px] w-[13px] shrink-0" strokeWidth={2} aria-hidden="true" />
+														{:else if state === "current"}
+															<CheckCircle2 class="h-[13px] w-[13px] shrink-0" strokeWidth={2} aria-hidden="true" />
+														{:else}
+															<CircleDashed class="h-[13px] w-[13px] shrink-0" strokeWidth={2} aria-hidden="true" />
+														{/if}
+														<span>{meta.label}</span>
+													</span>
+													<span class="font-mono text-[11px] font-medium text-ink-muted tabular-nums [overflow-wrap:anywhere]">
+														Doc {item.doc_id}
+													</span>
+												</div>
+
+												<h2
+													dir="auto"
+													class="module-card-title font-display text-[16px] font-semibold leading-[1.35] tracking-[-0.01em] text-ink [overflow-wrap:anywhere]"
+												>
+													{learnerModuleTitle(item.title)}
+												</h2>
+											</div>
+										</div>
+
+										<div class="flex items-end justify-between gap-3 px-2 pt-3 pb-1.5 tabular-nums">
+											<div class="min-w-0 text-[12px] leading-[1.35]">
+												<div class={dates.primaryClass}>{dates.primary}</div>
+												{#if dates.secondary}
+													<div class="mt-0.5 text-[11px] text-ink-muted">{dates.secondary}</div>
+												{/if}
+											</div>
+
+											<span
+												class={`module-card-chip inline-flex shrink-0 items-center gap-1 rounded-[6px] border px-2.5 py-1.5 text-[12px] font-semibold leading-none whitespace-nowrap ${meta.chipClass}`}
+											>
+												<span>{meta.cta}</span>
+												<ArrowRight class="module-card-arrow h-3 w-3 shrink-0" strokeWidth={2.1} aria-hidden="true" />
+											</span>
+										</div>
+									</a>
+								</li>
+							{/each}
+						</ul>
+
+						{#if filteredEntries.length > PAGE_SIZE}
+							<div class="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border-subtle bg-surface px-4 py-3">
+								<p class="text-[13px] text-ink-secondary tabular-nums">
+									Showing {formatCount(pageIndex * PAGE_SIZE + 1)}–{formatCount(
+										Math.min((pageIndex + 1) * PAGE_SIZE, filteredEntries.length),
+									)} of {formatCount(filteredEntries.length)}
+								</p>
+								<div class="flex items-center gap-2">
+									<button
+										type="button"
+										onclick={() => (pageIndex = Math.max(0, pageIndex - 1))}
+										disabled={pageIndex === 0}
+										class="btn btn-secondary h-[44px] px-4 text-[14px]"
+									>
+										Previous
+									</button>
+									<button
+										type="button"
+										onclick={() => (pageIndex = Math.min(totalPages - 1, pageIndex + 1))}
+										disabled={pageIndex >= totalPages - 1}
+										class="btn btn-secondary h-[44px] px-4 text-[14px]"
+									>
+										Next
+									</button>
+								</div>
+							</div>
+						{/if}
+					{/if}
 				</div>
-			{/if}
+			{/key}
 		{/if}
 	</div>
 {:else}
@@ -760,3 +773,77 @@
 		</section>
 	</div>
 {/if}
+
+<style>
+	.dashboard-handoff {
+		opacity: 1;
+		transform: translateY(0) scale(1);
+		transition:
+			opacity 220ms var(--ease-out),
+			transform 220ms var(--ease-out);
+	}
+
+	.tab-panel {
+		opacity: 1;
+		transform: translateY(0);
+		transition:
+			opacity 180ms var(--ease-out),
+			transform 180ms var(--ease-out);
+	}
+
+	.module-card-item {
+		opacity: 1;
+		transform: translateY(0);
+		transition:
+			opacity var(--duration-base) var(--ease-out) calc(var(--stagger-index, 0) * 35ms),
+			transform var(--duration-base) var(--ease-out) calc(var(--stagger-index, 0) * 35ms);
+	}
+
+	@starting-style {
+		.dashboard-handoff {
+			opacity: 0;
+			transform: translateY(8px) scale(0.99);
+		}
+
+		.tab-panel {
+			opacity: 0;
+			transform: translateY(4px);
+		}
+
+		.module-card-item {
+			opacity: 0;
+			transform: translateY(6px);
+		}
+	}
+
+	@media (prefers-reduced-motion: reduce) {
+		.status-tab:active {
+			transform: none;
+			scale: none;
+		}
+
+		.dashboard-handoff,
+		.tab-panel {
+			transform: none;
+			transition: opacity 150ms ease;
+		}
+
+		.module-card-item {
+			transform: none;
+			transition: none;
+		}
+
+		@starting-style {
+			.dashboard-handoff,
+			.tab-panel {
+				opacity: 0;
+				transform: none;
+			}
+
+			.module-card-item {
+				opacity: 1;
+				transform: none;
+			}
+		}
+	}
+</style>

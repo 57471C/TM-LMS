@@ -1,6 +1,6 @@
 # 007 — Add interruptible enter/exit transitions to `ToastHost`
 
-- **Status**: TODO
+- **Status**: DONE
 - **Commit**: 33bd813
 - **Severity**: MEDIUM
 - **Category**: Interruptibility & Physicality

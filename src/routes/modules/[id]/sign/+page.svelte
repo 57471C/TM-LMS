@@ -220,9 +220,11 @@
 		</div>
 	{:else if result}
 		<div class="space-y-5">
-			<section class="rounded-lg border border-compliant-border bg-compliant-bg p-5 sm:p-6">
+			<section class="completion-card rounded-lg border border-compliant-border bg-compliant-bg p-5 sm:p-6">
 				<div class="flex items-start gap-3">
-					<CheckCircle2 class="mt-0.5 h-6 w-6 shrink-0 text-compliant" strokeWidth={2} aria-hidden="true" />
+					<div class="completion-icon flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-compliant-border bg-surface text-compliant">
+						<CheckCircle2 class="h-5 w-5" strokeWidth={2.2} aria-hidden="true" />
+					</div>
 					<div class="min-w-0 flex-1 space-y-1">
 						<h1 class="font-display text-[22px] font-bold text-compliant">
 							Training Module Complete
@@ -349,7 +351,7 @@
 					{/if}
 				</div>
 
-				<label class="flex min-h-[44px] cursor-pointer items-start gap-3 rounded-lg border border-border-subtle bg-canvas p-3.5">
+				<label class="ack-card flex min-h-[44px] cursor-pointer items-start gap-3 rounded-lg border border-border-subtle bg-canvas p-3.5 transition-[background-color,border-color,transform,scale] duration-150 ease-[var(--ease-out)] active:scale-[0.98]">
 					<input
 						type="checkbox"
 						bind:checked={confirmed}
@@ -383,3 +385,62 @@
 		</div>
 	{/if}
 </main>
+
+<style>
+	.completion-card {
+		opacity: 1;
+		transform: translateY(0) scale(1);
+		transition:
+			opacity var(--duration-overlay) var(--ease-out),
+			transform var(--duration-overlay) var(--ease-out);
+	}
+
+	.completion-icon {
+		opacity: 1;
+		transform: scale(1);
+		transition:
+			opacity var(--duration-overlay) var(--ease-out) 60ms,
+			transform var(--duration-overlay) var(--ease-out) 60ms;
+	}
+
+	@starting-style {
+		.completion-card {
+			opacity: 0;
+			transform: translateY(8px) scale(0.97);
+		}
+
+		.completion-icon {
+			opacity: 0;
+			transform: scale(0.86);
+		}
+	}
+
+	@media (hover: hover) and (pointer: fine) {
+		.ack-card:hover {
+			border-color: var(--color-border);
+			background-color: var(--color-surface-alt);
+		}
+	}
+
+	@media (prefers-reduced-motion: reduce) {
+		.ack-card:active {
+			transform: none;
+			scale: none;
+		}
+
+		.completion-card,
+		.completion-icon {
+			transform: none;
+			transition: opacity 150ms ease;
+			transition-delay: 0ms;
+		}
+
+		@starting-style {
+			.completion-card,
+			.completion-icon {
+				opacity: 0;
+				transform: none;
+			}
+		}
+	}
+</style>

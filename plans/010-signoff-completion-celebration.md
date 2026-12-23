@@ -1,6 +1,6 @@
 # 010 — Add restrained completion entrance and checkmark reveal on Sign-Off
 
-- **Status**: TODO
+- **Status**: DONE
 - **Commit**: 33bd813
 - **Severity**: LOW
 - **Category**: Missed opportunities (delight on rare milestone)
