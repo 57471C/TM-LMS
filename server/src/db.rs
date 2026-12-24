@@ -279,9 +279,11 @@ impl Db {
                         COALESCE(p.position_seconds, 0) AS position_seconds,
                         COALESCE(p.segment_results, '{}'::jsonb) AS segment_results,
                         (p.staff_id IS NOT NULL) AS has_progress,
-                        (SELECT COUNT(*)::int FROM segments s WHERE s.module_id = m.id) AS segment_count
+                        (SELECT COUNT(*)::int FROM segments s WHERE s.module_id = m.id) AS segment_count,
+                        t.updated_at AS thumbnail_updated_at
                  FROM modules m
                  LEFT JOIN progress p ON p.module_id = m.id AND p.staff_id = $1
+                 LEFT JOIN module_thumbnails t ON t.module_id = m.id
                  WHERE m.visible
                    AND (
                        (cardinality(m.work_areas) = 0 AND cardinality(m.staff_ids) = 0)
@@ -329,7 +331,10 @@ impl Db {
         let client = self.pool.get().await?;
         let Some(row) = client
             .query_opt(
-                "SELECT id, doc_id, title, work_areas, staff_ids, lifetime_months, filehold_enabled, swp_sync_enabled, visible, video_filename FROM modules WHERE id = $1",
+                "SELECT m.id, m.doc_id, m.title, m.work_areas, m.staff_ids, m.lifetime_months, m.filehold_enabled, m.swp_sync_enabled, m.visible, m.video_filename, t.updated_at AS thumbnail_updated_at
+                 FROM modules m
+                 LEFT JOIN module_thumbnails t ON t.module_id = m.id
+                 WHERE m.id = $1",
                 &[&id],
             )
             .await?
@@ -835,12 +840,73 @@ impl Db {
         let client = self.pool.get().await?;
         let rows = client
             .query(
-                "SELECT id, doc_id, title, work_areas, staff_ids, lifetime_months, filehold_enabled, swp_sync_enabled, visible, video_filename
-                 FROM modules ORDER BY title",
+                "SELECT m.id, m.doc_id, m.title, m.work_areas, m.staff_ids, m.lifetime_months, m.filehold_enabled, m.swp_sync_enabled, m.visible, m.video_filename, t.updated_at AS thumbnail_updated_at
+                 FROM modules m
+                 LEFT JOIN module_thumbnails t ON t.module_id = m.id
+                 ORDER BY m.title",
                 &[],
             )
             .await?;
         Ok(rows.iter().map(module_from).collect())
+    }
+
+    pub async fn module_exists(&self, id: Uuid) -> anyhow::Result<bool> {
+        let client = self.pool.get().await?;
+        let row = client
+            .query_opt("SELECT 1 FROM modules WHERE id = $1", &[&id])
+            .await?;
+        Ok(row.is_some())
+    }
+
+    pub async fn get_module_thumbnail(
+        &self,
+        module_id: Uuid,
+    ) -> anyhow::Result<Option<ModuleThumbnail>> {
+        let client = self.pool.get().await?;
+        let row = client
+            .query_opt(
+                "SELECT content_type, bytes, updated_at FROM module_thumbnails WHERE module_id = $1",
+                &[&module_id],
+            )
+            .await?;
+        Ok(row.map(|row| ModuleThumbnail {
+            content_type: row.get("content_type"),
+            bytes: row.get("bytes"),
+            updated_at: row.get("updated_at"),
+        }))
+    }
+
+    pub async fn upsert_module_thumbnail(
+        &self,
+        module_id: Uuid,
+        content_type: &str,
+        bytes: &[u8],
+    ) -> anyhow::Result<DateTime<Utc>> {
+        let client = self.pool.get().await?;
+        let row = client
+            .query_one(
+                "INSERT INTO module_thumbnails (module_id, content_type, bytes, updated_at)
+                 VALUES ($1, $2, $3, now())
+                 ON CONFLICT (module_id) DO UPDATE SET
+                    content_type = EXCLUDED.content_type,
+                    bytes = EXCLUDED.bytes,
+                    updated_at = now()
+                 RETURNING updated_at",
+                &[&module_id, &content_type, &bytes],
+            )
+            .await?;
+        Ok(row.get("updated_at"))
+    }
+
+    pub async fn delete_module_thumbnail(&self, module_id: Uuid) -> anyhow::Result<()> {
+        let client = self.pool.get().await?;
+        client
+            .execute(
+                "DELETE FROM module_thumbnails WHERE module_id = $1",
+                &[&module_id],
+            )
+            .await?;
+        Ok(())
     }
 
     pub async fn upsert_module(&self, draft: &ModuleDraft) -> anyhow::Result<Uuid> {
@@ -1766,7 +1832,13 @@ fn segments_match(existing: &[SegmentFull], draft: &[NewSegment]) -> bool {
     true
 }
 
+pub fn thumbnail_url_for(module_id: Uuid, updated_at: Option<DateTime<Utc>>) -> Option<String> {
+    updated_at.map(|ts| format!("/api/modules/{module_id}/thumbnail?v={}", ts.timestamp()))
+}
+
 fn module_list_item(row: Row) -> ModuleListItem {
+    let id: Uuid = row.get("id");
+    let thumbnail_updated_at: Option<DateTime<Utc>> = row.get("thumbnail_updated_at");
     let segment_results: Value = row.get("segment_results");
     let segment_count: i32 = row.get("segment_count");
     let unlocked_segment: i32 = row.get("unlocked_segment");
@@ -1781,7 +1853,7 @@ fn module_list_item(row: Row) -> ModuleListItem {
         has_progress && unlocked_segment < 1
     };
     ModuleListItem {
-        id: row.get("id"),
+        id,
         doc_id: row.get("doc_id"),
         title: row.get("title"),
         work_areas: row.get("work_areas"),
@@ -1794,12 +1866,15 @@ fn module_list_item(row: Row) -> ModuleListItem {
         position_seconds: row.get("position_seconds"),
         completed_segments: resolved.min(segment_count),
         segment_count,
+        thumbnail_url: thumbnail_url_for(id, thumbnail_updated_at),
     }
 }
 
 fn module_from(row: &Row) -> Module {
+    let id: Uuid = row.get("id");
+    let thumbnail_updated_at: Option<DateTime<Utc>> = row.get("thumbnail_updated_at");
     Module {
-        id: row.get("id"),
+        id,
         doc_id: row.get("doc_id"),
         title: row.get("title"),
         work_areas: row.get("work_areas"),
@@ -1809,6 +1884,7 @@ fn module_from(row: &Row) -> Module {
         swp_sync_enabled: row.get("swp_sync_enabled"),
         visible: row.get("visible"),
         video_filename: row.get("video_filename"),
+        thumbnail_url: thumbnail_url_for(id, thumbnail_updated_at),
     }
 }
 

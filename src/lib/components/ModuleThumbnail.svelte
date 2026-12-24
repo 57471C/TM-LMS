@@ -7,7 +7,10 @@
 	let { thumbnailUrl = null, progressPercent = null }: Props = $props();
 </script>
 
-<div class="relative h-[118px] w-full shrink-0 overflow-hidden rounded-[4px] bg-[#072056]">
+<div
+	data-has-image={thumbnailUrl ? "true" : "false"}
+	class="relative aspect-video w-full shrink-0 overflow-hidden bg-[#072056]"
+>
 	<div class="module-card-media-inner h-full w-full">
 		{#if thumbnailUrl}
 			<img
@@ -37,20 +40,22 @@
 	</div>
 
 	<div
-		class={`pointer-events-none absolute inset-0 rounded-[4px] ${
-			thumbnailUrl ? "border border-border-subtle" : "ring-1 ring-inset ring-white/10"
+		class={`pointer-events-none absolute inset-0 ${
+			thumbnailUrl
+				? "border-b border-border-subtle ring-1 ring-inset ring-black/[0.06]"
+				: "ring-1 ring-inset ring-white/10"
 		}`}
 		aria-hidden="true"
 	></div>
 
 	{#if progressPercent !== null && progressPercent > 0}
 		<div
-			class="pointer-events-none absolute inset-x-0 bottom-0 h-[3px] bg-black/20"
+			class="pointer-events-none absolute inset-x-0 bottom-0 h-[4px] bg-black/30"
 			aria-hidden="true"
 		>
 			<div
-				class="h-full bg-info-accent"
-				style={`width: ${progressPercent}%`}
+				class="h-full w-full origin-left bg-info-accent"
+				style={`transform: scaleX(${Math.min(1, Math.max(0, progressPercent / 100))})`}
 			></div>
 		</div>
 	{/if}

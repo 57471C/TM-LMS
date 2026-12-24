@@ -1,9 +1,11 @@
 <script lang="ts">
 	import { onDestroy } from "svelte";
-	import { Check, ChevronDown, Loader2, Plus, RefreshCw, Trash2, X } from "lucide-svelte";
+	import { Check, ChevronDown, ImagePlus, Loader2, Plus, RefreshCw, Trash2, X } from "lucide-svelte";
 	import Modal from "$lib/components/Modal.svelte";
+	import ModuleThumbnail from "$lib/components/ModuleThumbnail.svelte";
 	import { api } from "$lib/http";
 	import { formatTime } from "$lib/player";
+	import { prepareThumbnailUpload } from "$lib/thumbnail";
 	import { toast } from "$lib/toast.svelte";
 
 	type SyncOverride = "global" | "on" | "off";
@@ -91,10 +93,24 @@
 	let visible = $state(true);
 	let moduleFileholdOverride = $state<SyncOverride>("global");
 	let moduleSwpOverride = $state<SyncOverride>("global");
+	let existingThumbnailUrl = $state<string | null>(null);
+	let stagedThumbnailBlob = $state<Blob | null>(null);
+	let stagedPreviewUrl = $state<string | null>(null);
+	let removeThumbnail = $state(false);
+	let thumbnailError = $state("");
+	let thumbnailProcessing = $state(false);
+	let thumbnailDragOver = $state(false);
+	let savedModuleId = $state<string | null>(null);
+	let fileInputEl = $state<HTMLInputElement | null>(null);
 	let segments = $state<DraftSegment[]>([blankSegment()]);
 	let loadSeq = 0;
 	let prevOpen = false;
 	let prevEditingId: string | null = null;
+
+	const previewThumbnailUrl = $derived(
+		removeThumbnail ? null : (stagedPreviewUrl ?? existingThumbnailUrl),
+	);
+	const hasCustomThumbnail = $derived(previewThumbnailUrl !== null);
 
 	const totalDraftQuestions = $derived(
 		segments.reduce((sum, segment) => sum + segment.questions.length, 0),
@@ -178,7 +194,43 @@
 			clearTimeout(staffSuggestTimer);
 			staffSuggestTimer = null;
 		}
+		revokeStagedPreview();
 	});
+
+	function revokeStagedPreview() {
+		if (stagedPreviewUrl) {
+			URL.revokeObjectURL(stagedPreviewUrl);
+			stagedPreviewUrl = null;
+		}
+	}
+
+	async function handleThumbnailFile(file: File | null | undefined) {
+		if (!file) return;
+		thumbnailError = "";
+		thumbnailProcessing = true;
+		try {
+			const prepared = await prepareThumbnailUpload(file);
+			revokeStagedPreview();
+			stagedThumbnailBlob = prepared;
+			stagedPreviewUrl = URL.createObjectURL(prepared);
+			removeThumbnail = false;
+		} catch (err) {
+			thumbnailError =
+				err instanceof Error ? err.message : "Could not load thumbnail image.";
+		} finally {
+			thumbnailProcessing = false;
+			if (fileInputEl) fileInputEl.value = "";
+		}
+	}
+
+	function clearThumbnail() {
+		revokeStagedPreview();
+		stagedThumbnailBlob = null;
+		thumbnailError = "";
+		if (existingThumbnailUrl) {
+			removeThumbnail = true;
+		}
+	}
 
 	function overrideFromBool(value: boolean | null | undefined): SyncOverride {
 		if (value === true) return "on";
@@ -245,6 +297,15 @@
 		visible = true;
 		moduleFileholdOverride = "global";
 		moduleSwpOverride = "global";
+		revokeStagedPreview();
+		existingThumbnailUrl = null;
+		stagedThumbnailBlob = null;
+		removeThumbnail = false;
+		thumbnailError = "";
+		thumbnailProcessing = false;
+		thumbnailDragOver = false;
+		savedModuleId = null;
+		if (fileInputEl) fileInputEl.value = "";
 		segments = [blankSegment()];
 		modalError = "";
 	}
@@ -266,6 +327,7 @@
 				swp_sync_enabled?: boolean | null;
 				visible: boolean;
 				video_filename: string;
+				thumbnail_url?: string | null;
 				segments: {
 					title: string;
 					start_seconds: number;
@@ -287,6 +349,7 @@
 			visible = detail.visible;
 			moduleFileholdOverride = overrideFromBool(detail.filehold_enabled);
 			moduleSwpOverride = overrideFromBool(detail.swp_sync_enabled);
+			existingThumbnailUrl = detail.thumbnail_url ?? null;
 			segments = detail.segments.map((segment) => ({
 				title: segment.title,
 				start_seconds: segment.start_seconds,
@@ -575,10 +638,10 @@
 					questions,
 				});
 			}
-			await api("/api/admin/modules", {
+			const saved = await api<{ id: string }>("/api/admin/modules", {
 				method: "POST",
 				body: JSON.stringify({
-					id: editingId,
+					id: editingId ?? savedModuleId,
 					doc_id: docId,
 					title,
 					work_areas: selectedWorkAreas,
@@ -591,6 +654,29 @@
 					segments: payloadSegments,
 				}),
 			});
+			savedModuleId = saved.id;
+			if (stagedThumbnailBlob) {
+				const res = await fetch(`/api/admin/modules/${saved.id}/thumbnail`, {
+					method: "PUT",
+					headers: { "content-type": stagedThumbnailBlob.type || "image/webp" },
+					body: stagedThumbnailBlob,
+					credentials: "include",
+				});
+				if (!res.ok) {
+					let message = "Could not upload thumbnail";
+					try {
+						const body = (await res.json()) as { error?: string };
+						if (body?.error) message = body.error;
+					} catch {
+						// Ignore non-JSON error bodies
+					}
+					throw new Error(message);
+				}
+			} else if (removeThumbnail && existingThumbnailUrl) {
+				await api(`/api/admin/modules/${saved.id}/thumbnail`, {
+					method: "DELETE",
+				});
+			}
 			const wasEditing = !!editingId;
 			const savedDocId = docId;
 			resetForm();
@@ -1212,6 +1298,96 @@
 					{:else}
 						<p class="text-[12px] text-ink-muted">
 							No individual staff selected.
+						</p>
+					{/if}
+				</div>
+
+				<div class="space-y-2.5 border-t border-border-subtle pt-3.5">
+					<div class="flex items-center justify-between gap-2">
+						<span class="block text-[12px] font-semibold text-ink">
+							Card Thumbnail
+						</span>
+						<span
+							class={`rounded-full border px-2 py-0.5 text-[11px] font-semibold ${
+								hasCustomThumbnail
+									? "border-navy-tint-border bg-navy-tint text-navy"
+									: "border-border-subtle bg-surface-alt text-ink-secondary"
+							}`}
+						>
+							{hasCustomThumbnail ? "Custom" : "Default fallback"}
+						</span>
+					</div>
+
+					<div
+						role="region"
+						aria-label="Card thumbnail drop zone"
+						ondragover={(event) => {
+							event.preventDefault();
+							thumbnailDragOver = true;
+						}}
+						ondragleave={() => {
+							thumbnailDragOver = false;
+						}}
+						ondrop={(event) => {
+							event.preventDefault();
+							thumbnailDragOver = false;
+							const dropped = event.dataTransfer?.files?.[0];
+							void handleThumbnailFile(dropped);
+						}}
+						class={`max-w-[264px] overflow-hidden rounded-lg border transition-colors ${
+							thumbnailDragOver
+								? "border-navy ring-2 ring-navy/30"
+								: "border-border-subtle"
+						}`}
+					>
+						<ModuleThumbnail thumbnailUrl={previewThumbnailUrl} />
+					</div>
+
+					<div class="flex flex-wrap items-center gap-2">
+						<input
+							bind:this={fileInputEl}
+							type="file"
+							accept="image/jpeg,image/png,image/webp"
+							class="sr-only"
+							onchange={(event) => {
+								const file = (event.currentTarget as HTMLInputElement).files?.[0];
+								void handleThumbnailFile(file);
+							}}
+						/>
+						<button
+							type="button"
+							disabled={thumbnailProcessing}
+							onclick={() => fileInputEl?.click()}
+							class="btn btn-secondary h-[34px] px-3 text-[12px]"
+						>
+							{#if thumbnailProcessing}
+								<Loader2 class="h-3.5 w-3.5 animate-spin" strokeWidth={2} aria-hidden="true" />
+								<span>Preparing…</span>
+							{:else}
+								<ImagePlus class="h-3.5 w-3.5" strokeWidth={2} aria-hidden="true" />
+								<span>{hasCustomThumbnail ? "Replace" : "Upload Image"}</span>
+							{/if}
+						</button>
+						{#if hasCustomThumbnail}
+							<button
+								type="button"
+								disabled={thumbnailProcessing}
+								onclick={clearThumbnail}
+								class="btn btn-ghost h-[34px] px-2.5 text-[12px] text-critical"
+							>
+								<Trash2 class="h-3.5 w-3.5" strokeWidth={2} aria-hidden="true" />
+								<span>Remove</span>
+							</button>
+						{/if}
+					</div>
+
+					<p class="text-[11px] leading-[1.4] text-ink-muted">
+						16:9 recommended · Auto-resized to 1280px · JPG, PNG, WebP (max 2 MB)
+					</p>
+
+					{#if thumbnailError}
+						<p role="alert" class="text-[12px] font-medium text-critical">
+							{thumbnailError}
 						</p>
 					{/if}
 				</div>

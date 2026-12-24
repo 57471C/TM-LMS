@@ -32,6 +32,7 @@ pub struct ModuleListItem {
     pub position_seconds: f64,
     pub completed_segments: i32,
     pub segment_count: i32,
+    pub thumbnail_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -46,6 +47,14 @@ pub struct Module {
     pub swp_sync_enabled: Option<bool>,
     pub visible: bool,
     pub video_filename: String,
+    pub thumbnail_url: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ModuleThumbnail {
+    pub content_type: String,
+    pub bytes: Vec<u8>,
+    pub updated_at: DateTime<Utc>,
 }
 
 #[derive(Debug, Clone)]

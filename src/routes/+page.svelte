@@ -33,6 +33,7 @@
 		position_seconds: number;
 		completed_segments?: number;
 		segment_count?: number;
+		thumbnail_url?: string | null;
 	};
 	type ModuleList = {
 		staff_id: string;
@@ -150,7 +151,7 @@
 
 		if (state === "overdue") {
 			return {
-				primary: nextDue ? `Overdue since ${formatShortDate(nextDue)}` : "Overdue",
+				primary: nextDue ? `Overdue ${formatShortDate(nextDue)}` : "Overdue",
 				primaryClass: "font-medium text-critical",
 				secondary: [lastCompleted ? `Last ${formatShortDate(lastCompleted)}` : "", checkpoints]
 					.filter(Boolean)
@@ -524,17 +525,17 @@
 				</button>
 			</div>
 		{:else if loading && !data}
-			<div class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-				{#each [1, 2, 3] as _}
-					<div class="card-surface flex flex-col justify-between p-2">
-						<div class="skeleton h-[118px] w-full rounded-[4px]"></div>
-						<div class="space-y-2 px-2 pt-3 pb-1.5">
+			<div class="grid grid-cols-[repeat(auto-fill,minmax(256px,1fr))] gap-4">
+				{#each [1, 2, 3, 4] as _}
+					<div class="card-surface flex flex-col justify-between overflow-hidden p-0">
+						<div class="skeleton aspect-video w-full rounded-none"></div>
+						<div class="space-y-2 px-3.5 pt-3 pb-3.5">
 							<div class="flex items-center justify-between gap-2">
 								<div class="skeleton h-3.5 w-20"></div>
 								<div class="skeleton h-3.5 w-14"></div>
 							</div>
 							<div class="skeleton h-5 w-4/5"></div>
-							<div class="flex items-end justify-between gap-3 pt-2">
+							<div class="flex items-end justify-between gap-2 pt-2">
 								<div class="space-y-1">
 									<div class="skeleton h-3.5 w-28"></div>
 									<div class="skeleton h-3 w-20"></div>
@@ -599,7 +600,7 @@
 							{/if}
 						</div>
 					{:else}
-						<ul class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+						<ul class="grid grid-cols-[repeat(auto-fill,minmax(256px,1fr))] gap-4">
 							{#each visibleEntries as entry, index (entry.item.id)}
 								{@const item = entry.item}
 								{@const state = entry.state}
@@ -613,12 +614,12 @@
 									<a
 										href={`/modules/${item.id}`}
 										data-state={state}
-										class={`module-card flex w-full min-w-0 flex-col justify-between p-2 text-left no-underline ${meta.borderClass}`}
+										class={`module-card flex w-full min-w-0 flex-col justify-between overflow-hidden p-0 text-left no-underline ${meta.borderClass}`}
 									>
 										<div>
-											<ModuleThumbnail progressPercent={pct} />
+											<ModuleThumbnail thumbnailUrl={item.thumbnail_url} progressPercent={pct} />
 
-											<div class="space-y-1.5 px-2 pt-3 pb-1">
+											<div class="space-y-1.5 px-3.5 pt-3 pb-1">
 												<div class="flex flex-wrap items-center justify-between gap-2">
 													<span class={`inline-flex items-center gap-1.5 text-[12px] font-semibold leading-none ${meta.textClass}`}>
 														{#if state === "overdue"}
@@ -641,14 +642,15 @@
 
 												<h2
 													dir="auto"
-													class="module-card-title font-display text-[16px] font-semibold leading-[1.35] tracking-[-0.01em] text-ink [overflow-wrap:anywhere]"
+													title={learnerModuleTitle(item.title)}
+													class="module-card-title line-clamp-2 font-display text-[16px] font-semibold leading-[1.35] tracking-[-0.01em] text-ink [overflow-wrap:anywhere]"
 												>
 													{learnerModuleTitle(item.title)}
 												</h2>
 											</div>
 										</div>
 
-										<div class="flex items-end justify-between gap-3 px-2 pt-3 pb-1.5 tabular-nums">
+										<div class="flex items-end justify-between gap-2 px-3.5 pt-3 pb-3.5 tabular-nums">
 											<div class="min-w-0 text-[12px] leading-[1.35]">
 												<div class={dates.primaryClass}>{dates.primary}</div>
 												{#if dates.secondary}

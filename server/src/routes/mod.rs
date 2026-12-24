@@ -43,6 +43,7 @@ pub fn app(state: AppState) -> Router {
             post(learner::mark_module_watched),
         )
         .route("/api/modules/{id}/review", get(learner::review_module))
+        .route("/api/modules/{id}/thumbnail", get(learner::module_thumbnail))
         .route("/api/progress", post(learner::save_progress))
         .route("/api/completions", post(learner::complete_module))
         .layer(middleware::from_fn_with_state(
@@ -95,6 +96,10 @@ pub fn app(state: AppState) -> Router {
             get(admin::admin_modules).post(admin::save_module),
         )
         .route("/api/admin/modules/{id}", get(admin::admin_module))
+        .route(
+            "/api/admin/modules/{id}/thumbnail",
+            put(admin::put_module_thumbnail).delete(admin::delete_module_thumbnail),
+        )
         .route(
             "/api/admin/modules/{id}/visible",
             post(admin::set_module_visible),

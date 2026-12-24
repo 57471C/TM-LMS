@@ -263,7 +263,7 @@ body {
 		border-color: #FDBA74;
 	}
 
-	.module-card:hover .module-card-media-inner {
+	.module-card:hover [data-has-image="true"] .module-card-media-inner {
 		transform: scale(1.02);
 	}
 
@@ -324,7 +324,7 @@ body {
 
 	.module-card:active,
 	.module-card-media-inner,
-	.module-card:hover .module-card-media-inner,
+	.module-card:hover [data-has-image="true"] .module-card-media-inner,
 	.module-card-arrow,
 	.module-card:hover .module-card-arrow {
 		transform: none;

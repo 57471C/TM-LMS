@@ -1,5 +1,6 @@
 use axum::extract::{Path, Query, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{header, HeaderMap, StatusCode};
+use axum::response::Response;
 use axum::Json;
 use base64::Engine;
 use serde::{Deserialize, Serialize};
@@ -147,6 +148,43 @@ pub(super) async fn list_modules(
         swp_sync_available,
         modules,
     }))
+}
+
+#[derive(Deserialize)]
+pub(super) struct ThumbnailQuery {
+    v: Option<String>,
+}
+
+pub(super) async fn module_thumbnail(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    Query(query): Query<ThumbnailQuery>,
+) -> Result<Response, ApiError> {
+    let thumb = state
+        .db
+        .get_module_thumbnail(id)
+        .await?
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Thumbnail not found"))?;
+    let cache_control = if query.v.as_deref().is_some_and(|v| !v.trim().is_empty()) {
+        "public, max-age=31536000, immutable"
+    } else {
+        "public, max-age=300"
+    };
+    let content_type = header::HeaderValue::from_str(&thumb.content_type)
+        .unwrap_or_else(|_| header::HeaderValue::from_static("application/octet-stream"));
+    let mut response = Response::new(axum::body::Body::from(thumb.bytes));
+    *response.status_mut() = StatusCode::OK;
+    let res_headers = response.headers_mut();
+    res_headers.insert(header::CONTENT_TYPE, content_type);
+    res_headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        header::HeaderValue::from_static("nosniff"),
+    );
+    res_headers.insert(
+        header::CACHE_CONTROL,
+        header::HeaderValue::from_static(cache_control),
+    );
+    Ok(response)
 }
 
 #[derive(Deserialize)]

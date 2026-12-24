@@ -631,6 +631,7 @@ pub(super) struct AdminModuleDetail {
     swp_sync_enabled: Option<bool>,
     visible: bool,
     video_filename: String,
+    thumbnail_url: Option<String>,
     segments: Vec<AdminSegment>,
 }
 
@@ -673,6 +674,7 @@ pub(super) async fn admin_module(
         swp_sync_enabled: module.swp_sync_enabled,
         visible: module.visible,
         video_filename: module.video_filename,
+        thumbnail_url: module.thumbnail_url,
         segments: segments
             .into_iter()
             .map(|segment| AdminSegment {
@@ -978,6 +980,58 @@ pub(super) async fn save_module(
     }
 }
 
+const MAX_THUMBNAIL_BYTES: usize = 2 * 1024 * 1024;
+
+fn detect_thumbnail_mime(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        return Some("image/jpeg");
+    }
+    if bytes.starts_with(&[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]) {
+        return Some("image/png");
+    }
+    if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        return Some("image/webp");
+    }
+    None
+}
+
+pub(super) async fn put_module_thumbnail(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    body: axum::body::Bytes,
+) -> Result<Json<Value>, ApiError> {
+    require_admin(&state, &headers).await?;
+    if !state.db.module_exists(id).await? {
+        return Err(ApiError::new(StatusCode::NOT_FOUND, "Module not found"));
+    }
+    if body.is_empty() {
+        return Err(ApiError::bad("Choose an image file to upload"));
+    }
+    if body.len() > MAX_THUMBNAIL_BYTES {
+        return Err(ApiError::new(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "Thumbnail must be 2 MB or smaller",
+        ));
+    }
+    let mime = detect_thumbnail_mime(&body)
+        .ok_or_else(|| ApiError::bad("Upload a JPG, PNG, or WebP image"))?;
+    let updated_at = state.db.upsert_module_thumbnail(id, mime, &body).await?;
+    Ok(Json(json!({
+        "thumbnail_url": crate::db::thumbnail_url_for(id, Some(updated_at)),
+    })))
+}
+
+pub(super) async fn delete_module_thumbnail(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Result<Json<Value>, ApiError> {
+    require_admin(&state, &headers).await?;
+    state.db.delete_module_thumbnail(id).await?;
+    Ok(Json(json!({ "ok": true })))
+}
+
 #[derive(Deserialize)]
 pub(super) struct VisibleBody {
     visible: bool,
@@ -1229,7 +1283,9 @@ pub(super) async fn admin_videos(
 mod tests {
     use serde_json::json;
 
-    use super::{draft_from, normalize_staff_ids, normalize_work_areas, ModuleBody};
+    use super::{
+        detect_thumbnail_mime, draft_from, normalize_staff_ids, normalize_work_areas, ModuleBody,
+    };
 
     #[test]
     fn normalize_work_areas_trims_dedupes_and_sorts() {
@@ -1312,5 +1368,25 @@ mod tests {
         let draft = draft_from(nulls).ok().expect("valid draft");
         assert_eq!(draft.filehold_enabled, None);
         assert_eq!(draft.swp_sync_enabled, None);
+    }
+
+    #[test]
+    fn detect_thumbnail_mime_validates_magic_bytes() {
+        assert_eq!(
+            detect_thumbnail_mime(&[0xFF, 0xD8, 0xFF, 0xE0]),
+            Some("image/jpeg")
+        );
+        assert_eq!(
+            detect_thumbnail_mime(&[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00]),
+            Some("image/png")
+        );
+        assert_eq!(
+            detect_thumbnail_mime(b"RIFF\x00\x00\x00\x00WEBP"),
+            Some("image/webp")
+        );
+        assert_eq!(detect_thumbnail_mime(&[]), None);
+        assert_eq!(detect_thumbnail_mime(b"<svg xmlns='http://www.w3.org/2000/svg'></svg>"), None);
+        assert_eq!(detect_thumbnail_mime(b"<!DOCTYPE html>"), None);
+        assert_eq!(detect_thumbnail_mime(b"RIFF\x00\x00"), None);
     }
 }
